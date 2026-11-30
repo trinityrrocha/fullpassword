@@ -97,7 +97,10 @@ const defaultTransport = ({ endpoint, query, authorization, timeoutMs, connectTo
   request.end();
 });
 
-const request = async (endpoint, { user, password, params = {} }, { transport = defaultTransport, timeoutMs = REQUEST_TIMEOUT_MS } = {}) => {
+const TRANSIENT_STATUS = new Set([502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 527]);
+const pause = (ms) => new Promise((resolve) => { const timer = setTimeout(resolve, ms); timer.unref?.(); });
+
+const request = async (endpoint, { user, password, params = {} }, { transport = defaultTransport, timeoutMs = REQUEST_TIMEOUT_MS, retryDelayMs = 2000 } = {}) => {
   if (!ENDPOINTS.has(endpoint)) throw new MatrixError('Operação Matrix não permitida.', 'MATRIX_ENDPOINT_FORBIDDEN', 403);
   let diagnostic = endpoint;
   const fail = (message, code, statusCode = 502) => { throw new MatrixError(message, code, statusCode, diagnostic); };
@@ -110,12 +113,19 @@ const request = async (endpoint, { user, password, params = {} }, { transport = 
   let response;
   try {
     response = await transport({ endpoint, query, authorization: `Bearer ${password}`, timeoutMs });
+    // The Matrix sits behind Cloudflare: 520-527 (and 502-504) mean the provider's own server failed for a moment. A read is repeated once after
+    // a short pause; an action (block / white) is never repeated, because it may have been carried out.
+    if (!MUTATIONS.has(endpoint) && TRANSIENT_STATUS.has(Number(response?.status))) {
+      await pause(retryDelayMs);
+      response = await transport({ endpoint, query, authorization: `Bearer ${password}`, timeoutMs });
+    }
   } catch (error) {
     if (error instanceof MatrixError) { error.diagnostic = `${diagnostic} ${error.code === 'MATRIX_RESPONSE_TOO_LARGE' ? 'RESPONSE_TOO_LARGE' : 'CONNECTION_FAILED'}`; throw error; }
     diagnostic += ' CONNECTION_FAILED';
     return fail('Não foi possível concluir a conexão com o Matrix.', 'MATRIX_CONNECTION_FAILED');
   }
   diagnostic += ` HTTP=${Number(response?.status) || 0}`;
+  if (TRANSIENT_STATUS.has(Number(response?.status))) fail(`O Matrix (atrás do Cloudflare) respondeu com erro temporário ${Number(response.status)}: o servidor do SPFBL falhou neste momento, não é a sua chave. A coleta tenta de novo sozinha; se persistir por horas, avise o suporte do SPFBL com o horário e o código ${Number(response.status)}.`, 'MATRIX_UNAVAILABLE', 503);
   if (response?.status !== 200) fail('O Matrix retornou um HTTP inesperado. Tente novamente mais tarde.', 'MATRIX_HTTP_UNEXPECTED');
   const body = typeof response.body === 'string' ? response.body : '';
   if (Buffer.byteLength(body) > MAX_RESPONSE_BYTES) { diagnostic += ' RESPONSE_TOO_LARGE'; fail('Resposta do Matrix excedeu o limite.', 'MATRIX_RESPONSE_TOO_LARGE'); }
