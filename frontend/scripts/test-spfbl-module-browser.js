@@ -369,7 +369,7 @@ try {
   const addDialog = page.getByRole('dialog', { name: 'Adicionar servidor' });
   await addDialog.waitFor();
   assert.deepEqual(await addDialog.getByLabel('Tipo de servidor').locator('option').allInnerTexts(), ['cPanel (WHM)'], 'the type select starts with cPanel');
-  for (const label of [/^Nome do servidor/, /^Tipo de servidor/, /^Endereço \(hostname\)/, /^Usuário$/, /^Token/, /^Usuário Matrix/, /^Senha Matrix/]) await addDialog.getByLabel(label).waitFor();
+  for (const label of [/^Nome do servidor/, /^Tipo de servidor/, /^Endereço \(hostname\)/, /^Usuário$/, /^Token/, /^Usuário Matrix/, /^Chave de acesso do Matrix/]) await addDialog.getByLabel(label).waitFor();
   await shot('server-dialog-1280');
   // each credential has its own validation button; nothing is saved by validating
   await addDialog.getByLabel('Nome do servidor').fill('Servidor Filial');
@@ -386,11 +386,11 @@ try {
   await addDialog.getByRole('status').filter({ hasText: 'Credenciais validadas: 7 contas, 121 domínios (109 ativos). Nada foi gravado.' }).waitFor();
   assert.equal(state.calls.some((c) => c.method === 'POST' && c.api === '/spfbl/whm-servers'), false, 'validating stores nothing');
   await addDialog.getByLabel('Usuário Matrix').fill('filial@example.com');
-  await addDialog.getByLabel('Senha Matrix').fill('WRONG');
-  await addDialog.getByRole('button', { name: 'Validar credenciais do Matrix' }).click();
+  await addDialog.getByLabel('Chave de acesso do Matrix').fill('WRONG');
+  await addDialog.getByRole('button', { name: 'Validar chave do Matrix' }).click();
   await addDialog.getByRole('alert').filter({ hasText: 'O Matrix recusou a autenticação.' }).waitFor();
-  await addDialog.getByLabel('Senha Matrix').fill(SECRETS[0]);
-  await addDialog.getByRole('button', { name: 'Validar credenciais do Matrix' }).click();
+  await addDialog.getByLabel('Chave de acesso do Matrix').fill(SECRETS[0]);
+  await addDialog.getByRole('button', { name: 'Validar chave do Matrix' }).click();
   await addDialog.getByRole('status').filter({ hasText: 'Credenciais validadas. Conexão com o Matrix confirmada.' }).waitFor();
   const lastValidation = state.validations.at(-1);
   assert.deepEqual(Object.keys(lastValidation.body).sort(), ['matrix_password', 'matrix_user'], 'the Matrix check sends only the Matrix fields');
@@ -415,12 +415,12 @@ try {
   const editDialog = page.getByRole('dialog', { name: 'Editar servidor Servidor Principal' });
   await editDialog.waitFor();
   assert.equal(await editDialog.getByLabel(/^Token/).inputValue(), '', 'the saved token is never shown');
-  assert.equal(await editDialog.getByLabel('Senha Matrix').inputValue(), '', 'the saved password is never shown');
+  assert.equal(await editDialog.getByLabel('Chave de acesso do Matrix').inputValue(), '', 'the saved password is never shown');
   await editDialog.getByText('Há um token salvo. Deixe em branco para mantê-lo.').waitFor();
   await editDialog.getByRole('button', { name: 'Validar credenciais do servidor' }).click();
   await editDialog.getByRole('status').filter({ hasText: 'Credenciais validadas: 7 contas' }).waitFor();
   assert.equal(state.validations.at(-1).body.id, uid(1), 'the saved secret is used for the same target');
-  await editDialog.getByRole('button', { name: 'Validar credenciais do Matrix' }).click();
+  await editDialog.getByRole('button', { name: 'Validar chave do Matrix' }).click();
   await editDialog.getByRole('status').filter({ hasText: 'Credenciais validadas. Conexão com o Matrix confirmada.' }).waitFor();
   await editDialog.getByLabel('Endereço (hostname)').fill('outro.example.com');
   await editDialog.getByText('digite o token novamente').waitFor();
@@ -428,14 +428,14 @@ try {
   await editDialog.getByRole('button', { name: 'Validar credenciais do servidor' }).click();
   await editDialog.getByRole('alert').filter({ hasText: 'Informe o token WHM.' }).waitFor();
   await editDialog.getByRole('button', { name: 'Salvar', exact: true }).click();
-  await editDialog.getByRole('alert').filter({ hasText: 'digite novamente a senha ou o token' }).waitFor();
+  await editDialog.getByRole('alert').filter({ hasText: 'digite novamente a chave de acesso ou o token' }).waitFor();
   await editDialog.getByLabel('Endereço (hostname)').fill('srv.example.com');
   await editDialog.getByLabel('Usuário Matrix').fill('other@example.com');
-  await editDialog.getByRole('button', { name: 'Validar credenciais do Matrix' }).click();
-  await editDialog.getByRole('alert').filter({ hasText: 'digite novamente a senha ou o token' }).waitFor();
+  await editDialog.getByRole('button', { name: 'Validar chave do Matrix' }).click();
+  await editDialog.getByRole('alert').filter({ hasText: 'digite novamente a chave de acesso ou o token' }).waitFor();
   await editDialog.getByLabel('Usuário Matrix').fill('ops@example.com');
   await editDialog.getByLabel('Nome do servidor').fill('Matriz');
-  await editDialog.getByLabel('Senha Matrix').fill(SECRETS[0]);
+  await editDialog.getByLabel('Chave de acesso do Matrix').fill(SECRETS[0]);
   state.calls.length = 0;
   await editDialog.getByRole('button', { name: 'Salvar', exact: true }).click();
   await editDialog.waitFor({ state: 'detached' });

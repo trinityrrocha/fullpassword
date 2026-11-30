@@ -54,7 +54,7 @@ export const describeSync = (at, status) => {
 };
 
 const SPECIFIC_MESSAGES = Object.freeze({
-  SPFBL_SECRET_REENTRY_REQUIRED: 'Você alterou o usuário ou o servidor. Por segurança, digite novamente a senha ou o token correspondente.',
+  SPFBL_SECRET_REENTRY_REQUIRED: 'Você alterou o usuário ou o servidor. Por segurança, digite novamente a chave de acesso ou o token correspondente.',
   SPFBL_REMOVE_CHOICE_REQUIRED: 'Escolha o que fazer com os domínios vinculados antes de remover o servidor.',
   SPFBL_SYNC_EMPTY: 'O WHM não retornou nenhum domínio, então nada foi alterado. Confira as permissões do token.',
   MODULE_DISABLED: 'O módulo SPFBL está desativado. Ative-o em Configurações → Módulos.',

@@ -18,6 +18,13 @@ class SpfblSettingsError extends Error {
 const HOST_PATTERN = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 const WHM_USER_PATTERN = /^[a-z][a-z0-9_]{0,31}$/;
 const WHM_TOKEN_PATTERN = /^[A-Za-z0-9_-]{16,256}$/;
+// The Matrix access key: spfbl_<id>_<secret>, 58 characters. Lenient on the alphabet so a change on the provider's side does not break saving.
+const MATRIX_KEY_PATTERN = /^spfbl_[A-Za-z0-9]+_[A-Za-z0-9_-]+$/;
+const normalizeAccessKey = (value) => {
+  const text = requireString(value, 'Chave de acesso').trim();
+  if (text.length !== 58 || !MATRIX_KEY_PATTERN.test(text)) throw new SpfblSettingsError('Chave de acesso inválida: ela começa com spfbl_ e tem 58 caracteres. Copie-a inteira do painel do Matrix (Chaves de acesso).', 'SPFBL_MATRIX_KEY_INVALID');
+  return text;
+};
 
 const requireString = (value, label) => {
   if (typeof value !== 'string') throw new SpfblSettingsError(`${label} inválido.`);
@@ -70,6 +77,6 @@ const openSecret = (envelope, purpose, target) => {
 };
 
 module.exports = {
-  PURPOSES, WHM_TOKEN_PATTERN, normalizeHost, normalizeWhmUser, normalizeMatrixUser, normalizeSecret, sealSecret, openSecret,
+  PURPOSES, WHM_TOKEN_PATTERN, MATRIX_KEY_PATTERN, normalizeAccessKey, normalizeHost, normalizeWhmUser, normalizeMatrixUser, normalizeSecret, sealSecret, openSecret,
   SpfblSettingsError
 };

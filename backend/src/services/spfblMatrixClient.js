@@ -1,15 +1,16 @@
 const https = require('node:https');
 
-// Port of the Matrix adapter of the original PHP SPFBL portal (Matrix.php). Fixed host, TLS verified, no redirects, bounded
-// response, and only fixed diagnostic tokens ever leave this module: the provider takes the credentials in the
-// query string, so the URL, the query and the response body must never reach logs, errors or the audit trail.
+// Client of the SPFBL Matrix API. Fixed host, TLS verified, no redirects, bounded response, and only fixed diagnostic tokens ever leave this
+// module. The account's ACCESS KEY (spfbl_<id>_<secret>) goes in the Authorization header and nowhere else: a key that shows up in a URL or
+// travels over plain HTTP is revoked by the provider on the spot, so the key never enters the query, and the response body never reaches
+// logs, errors or the audit trail. (The stored "password" of a connection is that key; the field kept its old name.)
 const MATRIX_HOST = 'matrix.spfbl.net';
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 20000;
 // Read-only endpoints. Mutations (block / white) are added deliberately in the phase that needs them.
 const ENDPOINTS = new Set(['history', 'registry', 'block', 'white']);
-// Mutations: the provider must answer DONE with the exact information, otherwise the outcome is NOT confirmed.
-const MUTATIONS = new Map([['block', 'sender blocked'], ['white', 'sender whitelisted']]);
+// Mutations: the provider must answer DONE, otherwise the outcome is NOT confirmed.
+const MUTATIONS = new Set(['block', 'white']);
 
 class MatrixError extends Error {
   constructor(message, code, statusCode = 502, diagnostic = '') {
@@ -21,7 +22,10 @@ class MatrixError extends Error {
   }
 }
 
-const RESULTS = new Set(['VALID', 'DONE', 'INVALID', 'EXPIRED', 'FAIL', 'NOTFOUND', 'UNAVAILABLE']);
+const RESULTS = new Set(['VALID', 'DONE', 'INVALID', 'EXPIRED', 'FAIL', 'NOTFOUND', 'UNAVAILABLE', 'INVALID_KEY', 'KEY_REVOKED', 'KEY_IN_URL', 'KEY_HTTPS', 'BANNED']);
+// Why a key was revoked (the provider's `reason`), as fixed tokens.
+const REVOKE_REASONS = new Set(['MANUAL', 'URL', 'HTTP', 'EXPIRED', 'UNUSED', 'ADMIN']);
+const REVOKE_TEXT = Object.freeze({ MANUAL: 'foi revogada no painel', URL: 'foi revogada por aparecer numa URL', HTTP: 'foi revogada por trafegar sem HTTPS', EXPIRED: 'venceu', UNUSED: 'foi revogada por 180 dias sem uso', ADMIN: 'foi revogada pelo administrador do Matrix' });
 const INFORMATION = new Map([
   ['valid credential', 'VALID_CREDENTIAL'],
   ['invalid credential', 'INVALID_CREDENTIAL'],
@@ -49,7 +53,7 @@ const responseDiagnostic = (data) => {
 
 // Test hooks (connectTo, port, ca, maxBytes) are never passed by request(): production always connects to the fixed
 // host over the system trust store. A total timer bounds the exchange (https.request's own timeout is idle-only).
-const defaultTransport = ({ endpoint, query, timeoutMs, connectTo, port = 443, ca, maxBytes = MAX_RESPONSE_BYTES }) => new Promise((resolve, reject) => {
+const defaultTransport = ({ endpoint, query, authorization, timeoutMs, connectTo, port = 443, ca, maxBytes = MAX_RESPONSE_BYTES }) => new Promise((resolve, reject) => {
   let finished = false;
   let timer;
   const finish = (action, value) => {
@@ -63,13 +67,13 @@ const defaultTransport = ({ endpoint, query, timeoutMs, connectTo, port = 443, c
     host: connectTo || MATRIX_HOST,
     port,
     method: 'GET',
-    path: `/${endpoint}/?${query}`,
+    path: query ? `/${endpoint}/?${query}` : `/${endpoint}/`,
     servername: MATRIX_HOST,
     rejectUnauthorized: true,
     ...(ca ? { ca } : {}),
     agent: false,
     timeout: timeoutMs,
-    headers: { Accept: 'application/json', 'User-Agent': 'FullPassword-SPFBL/1', Host: MATRIX_HOST }
+    headers: { Accept: 'application/json', 'User-Agent': 'FullPassword-SPFBL/1', Host: MATRIX_HOST, Authorization: authorization }
   }, (response) => {
     const chunks = [];
     let size = 0;
@@ -99,12 +103,13 @@ const request = async (endpoint, { user, password, params = {} }, { transport = 
   const fail = (message, code, statusCode = 502) => { throw new MatrixError(message, code, statusCode, diagnostic); };
   if (!user || !password) {
     diagnostic += ' NOT_CONFIGURED';
-    fail('Matrix não configurado. Salve o usuário e a senha antes de testar.', 'MATRIX_NOT_CONFIGURED', 422);
+    fail('Matrix não configurado. Salve o usuário e a chave de acesso antes de testar.', 'MATRIX_NOT_CONFIGURED', 422);
   }
-  const query = new URLSearchParams({ user, password, ...params }).toString();
+  // Only the parameters of the operation go in the URL; the key travels in the Authorization header.
+  const query = new URLSearchParams(params).toString();
   let response;
   try {
-    response = await transport({ endpoint, query, timeoutMs });
+    response = await transport({ endpoint, query, authorization: `Bearer ${password}`, timeoutMs });
   } catch (error) {
     if (error instanceof MatrixError) { error.diagnostic = `${diagnostic} ${error.code === 'MATRIX_RESPONSE_TOO_LARGE' ? 'RESPONSE_TOO_LARGE' : 'CONNECTION_FAILED'}`; throw error; }
     diagnostic += ' CONNECTION_FAILED';
@@ -120,14 +125,26 @@ const request = async (endpoint, { user, password, params = {} }, { transport = 
   try { data = JSON.parse(lossless); } catch { diagnostic += ' INVALID_JSON'; return fail('Resposta JSON inválida do Matrix.', 'MATRIX_INVALID_JSON'); }
   if (!data || typeof data !== 'object' || Array.isArray(data)) { diagnostic += ' INVALID_JSON_SHAPE'; return fail('Formato JSON inesperado do Matrix.', 'MATRIX_INVALID_SHAPE'); }
   diagnostic += responseDiagnostic(data);
+  // Problems with the key come as HTTP 200 with one of these results. A revoked key is final: retrying only adds failed logins of this IP.
+  if (data.result === 'INVALID_KEY' || data.result === 'EXPIRED') fail('O Matrix não reconheceu a chave de acesso. Crie uma chave no painel do Matrix (Chaves de acesso) e salve-a na conexão do servidor.', 'MATRIX_ACCESS_KEY_INVALID', 422);
+  if (data.result === 'KEY_REVOKED' || data.result === 'KEY_IN_URL' || data.result === 'KEY_HTTPS') {
+    const reason = data.result === 'KEY_IN_URL' ? 'URL' : data.result === 'KEY_HTTPS' ? 'HTTP' : (REVOKE_REASONS.has(data.reason) ? data.reason : null);
+    diagnostic += ` reason=${reason || 'OTHER'}`;
+    fail(`A chave de acesso do Matrix ${reason ? REVOKE_TEXT[reason] : 'foi revogada ou venceu'}. Crie uma nova no painel do Matrix (Chaves de acesso) e salve-a na conexão do servidor.`, 'MATRIX_ACCESS_KEY_REVOKED', 422);
+  }
+  if (data.result === 'BANNED') {
+    const wait = Number.isInteger(data.wait) && data.wait >= 0 && data.wait < 1e7 ? data.wait : null;
+    if (wait !== null) diagnostic += ` wait=${wait}`;
+    fail(`O Matrix bloqueou temporariamente este IP por falhas recentes${wait ? ` (espere cerca de ${Math.ceil(wait / 60)} min)` : ''}. Confira a chave de acesso e tente de novo mais tarde.`, 'MATRIX_BANNED', 429);
+  }
   if (MUTATIONS.has(endpoint)) {
-    if (data.result !== 'DONE' || data.information !== MUTATIONS.get(endpoint)) fail('O SPFBL não confirmou a operação. Confira o resultado no fornecedor antes de repetir.', 'MATRIX_MUTATION_NOT_CONFIRMED');
-    return { data: { result: 'DONE', information: data.information }, diagnostic };
+    if (data.result !== 'DONE') fail('O SPFBL não confirmou a operação. Confira o resultado no fornecedor antes de repetir.', 'MATRIX_MUTATION_NOT_CONFIRMED');
+    return { data: { result: 'DONE' }, diagnostic };
   }
   if (data.result !== 'VALID') {
     if (data.result === 'NOTFOUND') fail('O Matrix não encontrou este registro na consulta individual. Atualize o Histórico; se persistir, encaminhe o código de diagnóstico ao administrador.', 'MATRIX_RECORD_NOT_FOUND', 409);
     if (data.information === 'invalid key') fail('O Matrix recusou a chave deste registro. Atualize o Histórico e encaminhe o código de diagnóstico ao administrador.', 'MATRIX_KEY_REFUSED', 409);
-    if (data.result === 'INVALID' || data.result === 'EXPIRED') fail('O Matrix recusou a autenticação. Revise o usuário e a senha.', 'MATRIX_AUTH_REFUSED', 422);
+    if (data.result === 'INVALID' || data.result === 'EXPIRED') fail('O Matrix recusou a consulta. Revise a chave de acesso.', 'MATRIX_AUTH_REFUSED', 422);
     fail('O Matrix não confirmou a consulta. Encaminhe o código de diagnóstico ao administrador.', 'MATRIX_NOT_CONFIRMED');
   }
   return { data, diagnostic };

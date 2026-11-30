@@ -13,6 +13,10 @@ const { safeLogError } = require('../utils/safeLogger');
 //   - a failed run gives the claim back, and that server waits RETRY_MS before the next attempt.
 const TICK_MS = 60 * 1000;
 const RETRY_MS = 15 * 60 * 1000;
+// A key problem (invalid, revoked, not a key yet) does not fix itself: every attempt would only add a failed login for this IP at the
+// provider, so those servers wait much longer than an ordinary failure, until the key is replaced (saving it also clears the wait).
+const KEY_RETRY_MS = 6 * 60 * 60 * 1000;
+const KEY_ERRORS = new Set(['MATRIX_ACCESS_KEY_INVALID', 'MATRIX_ACCESS_KEY_REVOKED', 'MATRIX_KEY_REQUIRED', 'MATRIX_BANNED']);
 let timer = null;
 const lastFailureAt = new Map();
 
@@ -41,7 +45,7 @@ const tick = async ({ collectors = defaultCollectors, now = Date.now, queryable 
       outcome = { status: 'failed', error: error?.code || 'COLLECT_FAILED', pages: 0, stored: 0 };
     }
     if (outcome.status === 'failed') {
-      lastFailureAt.set(server.id, now());
+      lastFailureAt.set(server.id, KEY_ERRORS.has(outcome.error) ? now() + KEY_RETRY_MS - RETRY_MS : now());
       await queryable.query('UPDATE spfbl_whm_servers SET history_last_run_at = $2 WHERE id = $1', [server.id, taken.prev]).catch(() => {});
     }
     await recordAuditEvent({ action: 'spfbl_history_collected', status: outcome.status === 'failed' ? 'failed' : 'success',
@@ -89,6 +93,6 @@ const startSpfblHistoryScheduler = ({ collectors = defaultCollectors } = {}) => 
   timer.unref?.();
   return timer;
 };
-const resetSchedulerState = () => { lastFailureAt.clear(); };
+const resetSchedulerState = (serverId) => { if (serverId) { lastFailureAt.delete(serverId); return; } lastFailureAt.clear(); };
 
-module.exports = { tick, tickSent, startSpfblHistoryScheduler, resetSchedulerState, RETRY_MS };
+module.exports = { tick, tickSent, startSpfblHistoryScheduler, resetSchedulerState, RETRY_MS, KEY_RETRY_MS };

@@ -70,7 +70,7 @@ export default function SpfblServerDialog({ server, onClose, onSaved }) {
   const saving = busy === 'save';
   return (
     <FormDialog title={editing ? `Editar servidor ${server.name}` : 'Adicionar servidor'} onClose={onClose} busy={saving} child size="xl"
-      description="O servidor lista os domínios (somente leitura) e tem a sua conexão Matrix SPFBL. Token e senhas ficam cifrados no servidor e nunca voltam ao navegador."
+      description="O servidor lista os domínios (somente leitura) e tem a sua conexão Matrix SPFBL. Token e chave de acesso ficam cifrados no servidor e nunca voltam ao navegador."
       footer={(
         <div className="flex flex-wrap justify-end gap-2">
           <button type="button" data-dialog-cancel disabled={saving} className="rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">Cancelar</button>
@@ -125,16 +125,16 @@ export default function SpfblServerDialog({ server, onClose, onSaved }) {
           {!removeMatrix && (
             <>
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                <label className="text-sm font-medium text-slate-700">Usuário Matrix
+                <label className="text-sm font-medium text-slate-700">Usuário Matrix (e-mail da conta)
                   <input type="text" value={matrixUser} onChange={touchMatrix(setMatrixUser)} maxLength={254} autoComplete="off" spellCheck={false} className={`${fieldClass} mt-1`} />
                 </label>
-                <label className="text-sm font-medium text-slate-700">Senha Matrix
-                  <input ref={passwordRef} type="password" autoComplete="new-password" maxLength={1024} onChange={() => setMatrixCheck(NOT_CHECKED)} className={`${fieldClass} mt-1`} />
-                  <span className={hintClass}>{editing && server.has_matrix_password ? 'Há uma senha salva. Deixe em branco para mantê-la.' : 'Opcional: sem a conexão o servidor só lista domínios e não coleta histórico.'}</span>
+                <label className="text-sm font-medium text-slate-700">Chave de acesso do Matrix
+                  <input ref={passwordRef} type="password" autoComplete="new-password" maxLength={80} spellCheck={false} placeholder="spfbl_XXXXXXXX_..." onChange={() => setMatrixCheck(NOT_CHECKED)} className={`${fieldClass} mt-1`} />
+                  <span className={hintClass}>{editing && server.has_matrix_password ? 'Há uma chave salva. Deixe em branco para mantê-la. Se a conexão parou de funcionar, crie uma nova em Chaves de acesso, no painel do Matrix.' : 'Crie em Chaves de acesso, no painel do Matrix (formato spfbl_..., 58 caracteres). Opcional: sem a conexão o servidor só lista domínios e não coleta histórico.'}</span>
                 </label>
               </div>
               <div className="flex flex-wrap items-center gap-3">
-                <button type="button" disabled={busy !== ''} onClick={validateMatrix} className={validateButton}>{busy === 'matrix' ? 'Validando...' : 'Validar credenciais do Matrix'}</button>
+                <button type="button" disabled={busy !== ''} onClick={validateMatrix} className={validateButton}>{busy === 'matrix' ? 'Validando...' : 'Validar chave do Matrix'}</button>
                 {check(matrixCheck)}
               </div>
             </>
