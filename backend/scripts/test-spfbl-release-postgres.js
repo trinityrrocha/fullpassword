@@ -292,7 +292,7 @@ async function main() {
     assert.ok(failed.body.state.error && failed.body.state.partial, 'a failed collection is shown, not hidden as partial coverage');
     assert.ok(!/MATRIX_SECRET/.test(JSON.stringify(failed.body)));
     matrix.historyPage = realPage;
-    await call(controller.updateWhmServer, 'admin', { params: { id: serverId }, body: { matrix_user: 'ops@example.com', matrix_password: 'MATRIX_SECRET_SENTINEL_2' } });
+    await call(controller.updateWhmServer, 'admin', { params: { id: serverId }, body: { matrix_user: 'ops@example.com', matrix_password: 'spfbl_ABCD1234_MATRIX_SECRET_SENTINEL_2_0123456789abcdefgh' } });
     const recovered = await call(controller.dashboard, 'admin'); assert.equal(recovered.body.state.error, '', 'saving credentials clears the cached failure at once');
 
     // ---- direct unlock: concurrent claims -> exactly one provider call ----
