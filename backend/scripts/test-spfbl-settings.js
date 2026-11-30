@@ -180,6 +180,14 @@ async function run() {
   await fails(answer(200, { message: [] }), 'MATRIX_NOT_CONFIRMED');
   await fails(answer(500, `boom ${MATRIX_SECRET}`), 'MATRIX_HTTP_UNEXPECTED');
   await fails(answer(302, ''), 'MATRIX_HTTP_UNEXPECTED');
+  // Cloudflare errors (520...) are the provider's own failure: one repeat for a read, a clear message, never a repeat for an action.
+  let attempts = 0;
+  const flaky = async () => { attempts += 1; return attempts === 1 ? { status: 520, body: '' } : { status: 200, body: JSON.stringify({ result: 'VALID', message: [] }) }; };
+  assert.equal((await matrix.testConnection(creds, { transport: flaky, retryDelayMs: 0 })).ok, true); assert.equal(attempts, 2, 'a read is repeated once');
+  attempts = 0; const down = async () => { attempts += 1; return { status: 520, body: '' }; };
+  const unavailable = await matrix.testConnection(creds, { transport: down, retryDelayMs: 0 }).then(() => null, (e) => e);
+  assert.deepEqual([unavailable.code, unavailable.statusCode, attempts], ['MATRIX_UNAVAILABLE', 503, 2]); assert.match(unavailable.message, /Cloudflare.*520/); assert.equal(unavailable.diagnostic, 'history HTTP=520');
+  attempts = 0; await assert.rejects(matrix.request('white', creds, { transport: down, retryDelayMs: 0 }), { code: 'MATRIX_UNAVAILABLE' }); assert.equal(attempts, 1, 'an action is never repeated');
   await fails(answer(200, 'not json'), 'MATRIX_INVALID_JSON');
   await fails(answer(200, '[1,2]'), 'MATRIX_INVALID_SHAPE');
   await fails(answer(200, 'null'), 'MATRIX_INVALID_SHAPE');
