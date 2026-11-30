@@ -50,7 +50,7 @@ assert.doesNotMatch(spfbl.syncSummary({ domains: 1, active: 1, suspended: 0, ski
 
 // ---- Error messages: guidance for codes, the server's own text otherwise, never an object dump ----
 const failure = (status, data) => ({ response: { status, data } });
-assert.match(spfbl.describeError(failure(400, { code: 'SPFBL_SECRET_REENTRY_REQUIRED', error: 'x' }), 'f'), /digite novamente a senha ou o token/);
+assert.match(spfbl.describeError(failure(400, { code: 'SPFBL_SECRET_REENTRY_REQUIRED', error: 'x' }), 'f'), /digite novamente a chave de acesso ou o token/);
 assert.equal(spfbl.describeError(failure(429, { code: 'SPFBL_WHM_COOLDOWN', retry_after_seconds: 17 }), 'f'), 'Aguarde 17 segundos antes de tentar de novo.');
 assert.equal(spfbl.describeError(failure(429, { code: 'SPFBL_TEST_COOLDOWN' }), 'f'), 'Aguarde alguns segundos antes de tentar de novo.');
 assert.equal(spfbl.describeError(failure(429, { error: 'Muitas requisições. Tente novamente em 12 segundos.' }), 'f'), 'Muitas requisições. Tente novamente em 12 segundos.');

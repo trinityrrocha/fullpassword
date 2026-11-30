@@ -100,7 +100,7 @@ async function run() {
   await pg.query("INSERT INTO system_modules(key, enabled) VALUES ('spfbl', TRUE) ON CONFLICT (key) DO UPDATE SET enabled = TRUE").catch(() => {});
   await Promise.resolve();
   await domains.addManualDomain('one.example.com', ids.admin); await domains.addManualDomain('two.example.com', ids.admin);
-  const serverId = (await servers.createServer({ name: 'Servidor 1', host: 'srv.example.com', whm_user: 'root', token: 'WHMTOKENSENTINEL0123456789ABCDEF', matrix_user: 'ops@example.com', matrix_password: 'MATRIX_SECRET_SENTINEL' }, ids.admin)).server.id;
+  const serverId = (await servers.createServer({ name: 'Servidor 1', host: 'srv.example.com', whm_user: 'root', token: 'WHMTOKENSENTINEL0123456789ABCDEF', matrix_user: 'ops@example.com', matrix_password: 'spfbl_ABCD1234_MATRIX_SECRET_SENTINEL_0123456789abcdefghij' }, ids.admin)).server.id;
   await pg.query('UPDATE spfbl_domains SET server_id = $1', [serverId]);
   const d = Object.fromEntries((await domains.listDomains()).map((r) => [r.name.split('.')[0], r.id]));
   await access.saveAccess(ids.alice, { unlock_mode: 'review', domain_ids: [d.one] }, ids.admin);
@@ -115,7 +115,7 @@ async function run() {
 
   let res = await call(controller.dashboard, user('alice')); assert.equal(res.code, 200, JSON.stringify(res.body));
   assert.deepEqual(res.body.domains_scope, ['one.example.com']); assert.equal(res.body.total, 3);
-  assert.equal(JSON.stringify(res.body).includes('MATRIX_SECRET_SENTINEL'), false); assert.equal(lastCredentials.password, 'MATRIX_SECRET_SENTINEL');
+  assert.equal(JSON.stringify(res.body).includes('spfbl_ABCD1234_MATRIX_SECRET_SENTINEL_0123456789abcdefghij'), false); assert.equal(lastCredentials.password, 'spfbl_ABCD1234_MATRIX_SECRET_SENTINEL_0123456789abcdefghij');
   assert.equal(res.headers['Cache-Control'], 'no-store');
   res = await call(controller.dashboard, user('bob')); assert.equal(res.code, 403, 'no grant, no access');
   res = await call(controller.dashboard, admin); assert.equal(res.code, 200); assert.deepEqual(res.body.domains_scope.sort(), ['one.example.com', 'two.example.com']);
@@ -158,7 +158,7 @@ async function run() {
   res = await call(controller.sentList, user('alice')); assert.equal(res.code, 200, JSON.stringify(res.body));
   assert.deepEqual(res.body.domains_scope, ['one.example.com']); assert.equal(res.body.domain, 'one.example.com', 'no domain chosen means the first domain of the scope'); assert.deepEqual(res.body.rows.map((r) => r.detail.msgid), ['s1', 's2'], 'an ordinary account gets the mail of its domains only');
   assert.equal(res.body.rows[1].result.label, 'Caixa do destinatário cheia'); assert.equal(res.headers['Cache-Control'], 'no-store');
-  assert.equal(JSON.stringify(res.body).includes('MATRIX_SECRET_SENTINEL'), false); assert.ok(sentAsked >= 1);
+  assert.equal(JSON.stringify(res.body).includes('spfbl_ABCD1234_MATRIX_SECRET_SENTINEL_0123456789abcdefghij'), false); assert.ok(sentAsked >= 1);
   assert.equal('diagnostics' in res.body, false, 'an ordinary account never gets the diagnostics');
   res = await call(controller.sentList, user('alice'), { query: { domain: 'two.example.com' } }); assert.equal(res.code, 403, 'another domain is invisible');
   res = await call(controller.sentList, user('bob')); assert.equal(res.code, 403, 'no grant, no access');

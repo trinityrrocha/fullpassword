@@ -26,7 +26,7 @@ db.pool.connect = async () => ({ query, release() {} });
 const response = () => ({ code: 200, setHeader() {}, status(code) { this.code = code; return this; }, json(body) { this.body = body; return this; } });
 const request = (user, extra = {}) => ({ user, params: {}, body: {}, get: () => 'test-agent', headers: {}, socket: { remoteAddress: '127.0.0.1' }, ...extra });
 
-const MATRIX_SECRET = 'MATRIX_PASSWORD_SENTINEL_9f3a';
+const MATRIX_SECRET = 'spfbl_9F3ASENT_KeySentinelMatrixSecret0123456789abcdefghij'; // an access key: 58 characters
 const WHM_SECRET = 'WHMTOKENSENTINEL0123456789ABCDEF';
 const leaks = (value) => JSON.stringify(value ?? null).includes('SENTINEL');
 const serverRow = async (id) => (await pg.query('SELECT * FROM spfbl_whm_servers WHERE id = $1', [id])).rows[0];
@@ -54,7 +54,7 @@ async function run() {
   await bad({ ...good, host: '' }, 'SPFBL_WHM_INCOMPLETE'); await bad({ ...good, whm_user: '' }, 'SPFBL_WHM_INCOMPLETE');
   for (const user of ['Root', 'root@example.com', '1root', 'a'.repeat(33), 'ro ot', 'root;x']) await bad({ ...good, whm_user: user }, 'SPFBL_WHM_USER_INVALID');
   for (const token of ['', 'short', 'has space 0123456789ABCDEF', 'a/b/0123456789ABCDEF', 'x'.repeat(257)]) await bad({ ...good, token }, 'SPFBL_WHM_TOKEN_INVALID');
-  await bad({ ...good, matrix_password: '' }, 'SPFBL_MATRIX_INCOMPLETE'); await bad({ ...good, matrix_user: '' }, 'SPFBL_MATRIX_INCOMPLETE');
+  await bad({ ...good, matrix_password: 'not a key' }, 'SPFBL_MATRIX_KEY_INVALID'); await bad({ ...good, matrix_password: '' }, 'SPFBL_MATRIX_INCOMPLETE'); await bad({ ...good, matrix_user: '' }, 'SPFBL_MATRIX_INCOMPLETE');
   assert.equal((await servers.listServers()).length, 0, 'nothing was stored');
 
   // Create: sealed, target-bound, never returned; the host is normalised; the token is trimmed.
@@ -154,7 +154,8 @@ async function run() {
   let seen;
   await matrix.testConnection(creds, { transport: async (call) => { seen = call; return { status: 200, body: JSON.stringify({ result: 'VALID', message: [{ x: 1 }] }) }; } });
   assert.equal(seen.endpoint, 'history');
-  assert.deepEqual(Object.fromEntries(new URLSearchParams(seen.query)), { user: 'ops@example.com', password: MATRIX_SECRET });
+  assert.equal(seen.query, '', 'nothing about the account goes in the URL');
+  assert.equal(seen.authorization, `Bearer ${MATRIX_SECRET}`, 'the access key travels in the Authorization header');
   const fails = async (transport, code, status) => {
     const error = await matrix.testConnection(creds, { transport }).then(() => null, (e) => e);
     assert.ok(error instanceof matrix.MatrixError, String(error)); assert.equal(error.code, code);
@@ -163,7 +164,16 @@ async function run() {
     return error;
   };
   await fails(answer(200, { result: 'INVALID', information: 'invalid credential' }), 'MATRIX_AUTH_REFUSED', 422);
-  await fails(answer(200, { result: 'EXPIRED' }), 'MATRIX_AUTH_REFUSED', 422);
+  await fails(answer(200, { result: 'EXPIRED' }), 'MATRIX_ACCESS_KEY_INVALID', 422);
+  // The key problems of the new API come as HTTP 200 with their own result.
+  assert.match((await fails(answer(200, { result: 'INVALID_KEY' }), 'MATRIX_ACCESS_KEY_INVALID', 422)).message, /Chaves de acesso/);
+  const revoked = await fails(answer(200, { result: 'KEY_REVOKED', reason: 'UNUSED', id: 'abc', revoked: 1795162201845 }), 'MATRIX_ACCESS_KEY_REVOKED', 422);
+  assert.match(revoked.message, /180 dias sem uso/); assert.equal(revoked.diagnostic, 'history HTTP=200 result=KEY_REVOKED info=MISSING reason=UNUSED');
+  assert.match((await fails(answer(200, { result: 'KEY_REVOKED', reason: `x ${MATRIX_SECRET}` }), 'MATRIX_ACCESS_KEY_REVOKED', 422)).diagnostic, /reason=OTHER$/, 'an unknown reason becomes a fixed token');
+  await fails(answer(200, { result: 'KEY_IN_URL' }), 'MATRIX_ACCESS_KEY_REVOKED', 422);
+  await fails(answer(200, { result: 'KEY_HTTPS' }), 'MATRIX_ACCESS_KEY_REVOKED', 422);
+  const banned = await fails(answer(200, { result: 'BANNED', wait: 900 }), 'MATRIX_BANNED', 429);
+  assert.match(banned.message, /15 min/); assert.match(banned.diagnostic, /wait=900$/);
   const unknown = await fails(answer(200, { result: 'WHATEVER', information: `echo ${MATRIX_SECRET}` }), 'MATRIX_NOT_CONFIRMED');
   assert.equal(unknown.diagnostic, 'history HTTP=200 result=OTHER info=OTHER', 'unknown provider text is reduced to fixed tokens');
   await fails(answer(200, { result: 'VALID', message: { a: 1 } }), 'MATRIX_INVALID_SHAPE');
@@ -176,10 +186,12 @@ async function run() {
   await fails(answer(200, 'x'.repeat(4 * 1024 * 1024 + 1)), 'MATRIX_RESPONSE_TOO_LARGE');
   await fails(async () => { throw new Error(`socket hang up for ${MATRIX_SECRET}`); }, 'MATRIX_CONNECTION_FAILED');
   await assert.rejects(matrix.request('delete', creds, { transport: answer(200, { result: 'VALID' }) }), { code: 'MATRIX_ENDPOINT_FORBIDDEN', statusCode: 403 }, 'only the reviewed endpoints exist');
-  // Mutations are confirmed only by DONE + the exact information; a plain VALID answer (or the other mutation's wording) is "not confirmed".
+  // Mutations are confirmed only by DONE; anything else (VALID, NOTFOUND, FAIL...) is "not confirmed".
   await assert.rejects(matrix.request('white', creds, { transport: answer(200, { result: 'VALID' }) }), { code: 'MATRIX_MUTATION_NOT_CONFIRMED' });
-  await assert.rejects(matrix.request('white', creds, { transport: answer(200, { result: 'DONE', information: 'sender blocked' }) }), { code: 'MATRIX_MUTATION_NOT_CONFIRMED' });
-  assert.equal((await matrix.request('white', creds, { transport: answer(200, { result: 'DONE', information: 'sender whitelisted' }) })).data.information, 'sender whitelisted');
+  await assert.rejects(matrix.request('white', creds, { transport: answer(200, { result: 'NOTFOUND' }) }), { code: 'MATRIX_MUTATION_NOT_CONFIRMED' });
+  await assert.rejects(matrix.request('block', creds, { transport: answer(200, { result: 'FAIL' }) }), { code: 'MATRIX_MUTATION_NOT_CONFIRMED' });
+  assert.deepEqual((await matrix.request('white', creds, { transport: answer(200, { result: 'DONE' }) })).data, { result: 'DONE' });
+  await assert.rejects(matrix.request('white', creds, { transport: answer(200, { result: 'KEY_REVOKED', reason: 'MANUAL' }) }), { code: 'MATRIX_ACCESS_KEY_REVOKED' }, 'a key problem on an action is reported as such');
   await assert.rejects(matrix.testConnection({ user: '', password: 'x' }, { transport: answer(200, {}) }), { code: 'MATRIX_NOT_CONFIGURED', statusCode: 422 });
 
   // Credentials typed in the form: resolved WITHOUT storing; a blank secret means the saved one, only for the same target.
@@ -192,12 +204,24 @@ async function run() {
   await assert.rejects(servers.credentialsToValidate({ host: '', whm_user: '' }), { code: 'SPFBL_WHM_INCOMPLETE' });
   await assert.rejects(servers.credentialsToValidate(null), { code: 'SPFBL_SERVER_INVALID' });
   await assert.rejects(servers.credentialsToValidate({ id: '00000000-0000-0000-0000-00000000dead', host: 'srv.example.com', whm_user: 'root' }), { code: 'SPFBL_SERVER_NOT_FOUND' });
-  assert.deepEqual(await servers.matrixCredentialsToValidate({ matrix_user: 'a@example.com', matrix_password: ` ${MATRIX_SECRET} ` }), { user: 'a@example.com', password: ` ${MATRIX_SECRET} ` }, 'a password is kept exactly as typed');
+  assert.deepEqual(await servers.matrixCredentialsToValidate({ matrix_user: 'a@example.com', matrix_password: ` ${MATRIX_SECRET} ` }), { user: 'a@example.com', password: MATRIX_SECRET }, 'the key is trimmed');
   assert.deepEqual(await servers.matrixCredentialsToValidate({ id: A, matrix_user: 'ops@example.com' }), { user: 'ops@example.com', password: MATRIX_SECRET });
   await assert.rejects(servers.matrixCredentialsToValidate({ id: A, matrix_user: 'other@example.com' }), { code: 'SPFBL_SECRET_REENTRY_REQUIRED' });
   await assert.rejects(servers.matrixCredentialsToValidate({ matrix_user: 'a@example.com' }), { code: 'SPFBL_MATRIX_INCOMPLETE' });
   await assert.rejects(servers.matrixCredentialsToValidate({ matrix_password: 'x' }), { code: 'SPFBL_MATRIX_INCOMPLETE' });
   assert.equal((await pg.query('SELECT count(*)::int AS n FROM spfbl_whm_servers')).rows[0].n, rows0, 'validating stores nothing');
+  // Only an access key is accepted; a password saved before the change is never sent to the provider.
+  for (const bad of ['short', 'password-with-no-prefix-0123456789abcdefghijklmnopqrstuvwx', `${MATRIX_SECRET}x`, MATRIX_SECRET.slice(1), MATRIX_SECRET.replace('spfbl_', 'spfbx_')]) {
+    await assert.rejects(servers.matrixCredentialsToValidate({ matrix_user: 'a@example.com', matrix_password: bad }), { code: 'SPFBL_MATRIX_KEY_INVALID' }, bad.slice(0, 12));
+  }
+  await assert.rejects(servers.updateServer(A, { matrix_user: 'ops@example.com', matrix_password: 'old password' }, adminId), { code: 'SPFBL_MATRIX_KEY_INVALID' });
+  const settingsService = require('../src/services/spfblSettingsService');
+  const savedRow = (await pg.query('SELECT encrypted_matrix_password, matrix_user FROM spfbl_whm_servers WHERE id = $1', [A])).rows[0];
+  const savedSecret = savedRow.encrypted_matrix_password;
+  await pg.query('UPDATE spfbl_whm_servers SET encrypted_matrix_password = $2 WHERE id = $1', [A, settingsService.sealSecret(settingsService.PURPOSES.matrix, savedRow.matrix_user, 'a-password-from-before')]);
+  await assert.rejects(servers.getMatrixCredentials(A), { code: 'MATRIX_KEY_REQUIRED', statusCode: 409 });
+  await assert.rejects(servers.matrixCredentialsToValidate({ id: A, matrix_user: savedRow.matrix_user }), { code: 'SPFBL_MATRIX_KEY_INVALID' });
+  await pg.query('UPDATE spfbl_whm_servers SET encrypted_matrix_password = $2 WHERE id = $1', [A, savedSecret]);
 
   // Controller: audit trail holds no secrets, hosts or users; responses never carry credentials.
   const user = admin;

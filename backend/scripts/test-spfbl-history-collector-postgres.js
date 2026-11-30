@@ -61,7 +61,7 @@ async function main() {
     const adminId = '00000000-0000-0000-0000-000000000001';
     await database.query("INSERT INTO users(id,name,email,hash_senha_login,wrapped_key,crypto_salt,is_active,is_super_admin,role) VALUES ($1,'a','a@example.invalid','H','W','S',TRUE,TRUE,'admin')", [adminId]);
     await domains.addManualDomain('one.example.com', adminId);
-    const serverId = (await servers.createServer({ name: 'Servidor 1', host: 'srv.example.com', whm_user: 'root', token: 'WHMTOKENSENTINEL0123456789ABCDEF', matrix_user: 'ops@example.com', matrix_password: 'MATRIX_SECRET_SENTINEL' }, adminId)).server.id;
+    const serverId = (await servers.createServer({ name: 'Servidor 1', host: 'srv.example.com', whm_user: 'root', token: 'WHMTOKENSENTINEL0123456789ABCDEF', matrix_user: 'ops@example.com', matrix_password: 'spfbl_ABCD1234_MATRIX_SECRET_SENTINEL_0123456789abcdefghij' }, adminId)).server.id;
     await database.query('UPDATE spfbl_domains SET server_id = $1', [serverId]);
     const { createCollector, integrationOf } = require('../src/services/spfblCollectorService');
     const repository = require('../src/services/spfblHistoryRepository');

@@ -63,7 +63,7 @@ async function main() {
       await database.query("INSERT INTO users(id,name,email,hash_senha_login,wrapped_key,crypto_salt,is_active,is_super_admin,role) VALUES ($1,$2,$3,'H','W','S',TRUE,$4,$5)", [uid, key, emails[key], key === 'admin', key === 'admin' ? 'admin' : 'user']);
     }
     await domains.addManualDomain('one.example.com', users.admin); await domains.addManualDomain('two.example.com', users.admin);
-    const serverId = (await servers.createServer({ name: 'Servidor 1', host: 'srv.example.com', whm_user: 'root', token: 'WHMTOKENSENTINEL0123456789ABCDEF', matrix_user: 'ops@example.com', matrix_password: 'MATRIX_SECRET_SENTINEL' }, users.admin)).server.id;
+    const serverId = (await servers.createServer({ name: 'Servidor 1', host: 'srv.example.com', whm_user: 'root', token: 'WHMTOKENSENTINEL0123456789ABCDEF', matrix_user: 'ops@example.com', matrix_password: 'spfbl_ABCD1234_MATRIX_SECRET_SENTINEL_0123456789abcdefghij' }, users.admin)).server.id;
     await database.query('UPDATE spfbl_domains SET server_id = $1', [serverId]);
     const dom = Object.fromEntries((await domains.listDomains()).map((d) => [d.name.split('.')[0], d.id]));
     await access.saveAccess(users.review, { unlock_mode: 'review', domain_ids: [dom.one] }, users.admin);
@@ -71,7 +71,7 @@ async function main() {
     await access.saveAccess(users.direct2, { unlock_mode: 'direct', domain_ids: [dom.one] }, users.admin);
     await access.saveAccess(users.bounce, { unlock_mode: 'review', domain_ids: [dom.one] }, users.admin);
 
-    const credentials = { user: 'ops@example.com', password: 'MATRIX_SECRET_SENTINEL' };
+    const credentials = { user: 'ops@example.com', password: 'spfbl_ABCD1234_MATRIX_SECRET_SENTINEL_0123456789abcdefghij' };
     const integration = release.integrationHash(credentials.user);
     const nowS = Math.floor(Date.now() / 1000);
     const rowOf = (key, recipient, result = 'BLOCK', extra = {}) => history.normalizeRecord({ key, recipient, sender: 'bad@out.example', from: '', replyto: '', result, arrival: new Date((nowS - 100) * 1000).toISOString(), status: 'NONE', ...extra }, integration);
@@ -292,7 +292,7 @@ async function main() {
     assert.ok(failed.body.state.error && failed.body.state.partial, 'a failed collection is shown, not hidden as partial coverage');
     assert.ok(!/MATRIX_SECRET/.test(JSON.stringify(failed.body)));
     matrix.historyPage = realPage;
-    await call(controller.updateWhmServer, 'admin', { params: { id: serverId }, body: { matrix_user: 'ops@example.com', matrix_password: 'MATRIX_SECRET_SENTINEL_2' } });
+    await call(controller.updateWhmServer, 'admin', { params: { id: serverId }, body: { matrix_user: 'ops@example.com', matrix_password: 'spfbl_ABCD1234_MATRIX_SECRET_SENTINEL_2_0123456789abcdefgh' } });
     const recovered = await call(controller.dashboard, 'admin'); assert.equal(recovered.body.state.error, '', 'saving credentials clears the cached failure at once');
 
     // ---- direct unlock: concurrent claims -> exactly one provider call ----

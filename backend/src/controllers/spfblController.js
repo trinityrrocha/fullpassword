@@ -66,6 +66,7 @@ const updateWhmServer = serverAudit('spfbl_whm_server_updated', async (req) => {
   if (result.matrix_user_changed) { await afterMatrixChange(result.previous_matrix_user); collectors.forget(result.server.id); }
   // New credentials: a failed run of this connection is forgotten so the next screen retries at once.
   if (result.matrix_user_changed || result.matrix_password_changed) {
+    require('../services/spfblHistoryScheduler').resetSchedulerState(result.server.id); // a new key ends the long wait after a key error
     const fresh = await servers.getMatrixCredentials(result.server.id).catch(() => null);
     if (fresh) await repository.resetRuns(integrationOf(fresh)).catch(() => {});
   }

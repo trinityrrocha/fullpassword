@@ -390,7 +390,7 @@ async function run() {
       const zeroServer='00000000-0000-0000-0000-00000000dead';
       await denies(sa1.api.post('/spfbl/whm-servers/'+zeroServer+'/matrix/test',{}),404,'SPFBL_SERVER_NOT_FOUND');
       await denies(sa1.api.post('/spfbl/whm-servers/'+zeroServer+'/test',{}),404,'SPFBL_SERVER_NOT_FOUND');
-      const serverBody={name:'Servidor 1',host:'srv.example.com',whm_user:'root',token:'WHMTOKENSENTINEL0123456789ABCDEF',matrix_user:'ops@example.com',matrix_password:'MATRIX_SENTINEL_pw'};
+      const serverBody={name:'Servidor 1',host:'srv.example.com',whm_user:'root',token:'WHMTOKENSENTINEL0123456789ABCDEF',matrix_user:'ops@example.com',matrix_password:'spfbl_ABCD1234_MATRIX_SENTINEL_pw_0123456789abcdefghijklmn'};
       const serverDenied=await sa1.api.post('/spfbl/whm-servers',serverBody).catch(e=>e);
       assert.equal(serverDenied.response.data.code,'REAUTH_REQUIRED'); assert.equal(serverDenied.response.data.purpose,'spfbl_settings');
       await denies(ordinaryAdminApi.post('/spfbl/whm-servers',serverBody),403,'SUPER_ADMIN_REQUIRED');

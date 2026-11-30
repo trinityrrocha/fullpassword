@@ -1,6 +1,6 @@
 const db = require('../config/database');
 const {
-  SpfblSettingsError, PURPOSES, WHM_TOKEN_PATTERN, normalizeHost, normalizeWhmUser, normalizeMatrixUser, normalizeSecret, sealSecret, openSecret
+  SpfblSettingsError, PURPOSES, WHM_TOKEN_PATTERN, MATRIX_KEY_PATTERN, normalizeAccessKey, normalizeHost, normalizeWhmUser, normalizeMatrixUser, normalizeSecret, sealSecret, openSecret
 } = require('./spfblSettingsService');
 
 // A WHM server (lists the domains) with ITS Matrix connection (the SPFBL history of those domains). Credentials are sealed with their
@@ -74,8 +74,8 @@ const createServer = async (input, actorId) => {
   if (!given(input, 'token')) fail('Informe o token WHM.', 'SPFBL_WHM_TOKEN_INVALID');
   const token = normalizeSecret(input.token, 'Token WHM', WHM_TOKEN_PATTERN);
   const matrixUser = given(input, 'matrix_user') ? normalizeMatrixUser(input.matrix_user) : '';
-  const matrixSecret = given(input, 'matrix_password') ? normalizeSecret(input.matrix_password, 'Senha Matrix') : null;
-  if (Boolean(matrixUser) !== Boolean(matrixSecret)) fail('Informe o usuário e a senha do Matrix juntos, ou deixe os dois vazios.', 'SPFBL_MATRIX_INCOMPLETE');
+  const matrixSecret = given(input, 'matrix_password') ? normalizeAccessKey(input.matrix_password) : null;
+  if (Boolean(matrixUser) !== Boolean(matrixSecret)) fail('Informe o usuário e a chave de acesso do Matrix juntos, ou deixe os dois vazios.', 'SPFBL_MATRIX_INCOMPLETE');
   const count = Number((await db.query('SELECT count(*) AS n FROM spfbl_whm_servers')).rows[0].n);
   if (count >= SERVER_LIMIT) fail('O limite de servidores foi atingido.', 'SPFBL_SERVER_LIMIT', 422);
   try {
@@ -105,15 +105,15 @@ const updateServer = async (id, input, actorId) => {
 
     let matrixUser = current.matrix_user;
     let encryptedMatrix = current.encrypted_matrix_password;
-    const newMatrixSecret = given(input, 'matrix_password') ? normalizeSecret(input.matrix_password, 'Senha Matrix') : null;
+    const newMatrixSecret = given(input, 'matrix_password') ? normalizeAccessKey(input.matrix_password) : null;
     if (input.remove_matrix === true) { matrixUser = ''; encryptedMatrix = null; }
     else {
       if (input.matrix_user !== undefined) matrixUser = normalizeMatrixUser(input.matrix_user);
       if (newMatrixSecret !== null && !matrixUser) fail('Informe o usuário Matrix junto com a senha.', 'SPFBL_MATRIX_INCOMPLETE');
       if (newMatrixSecret !== null) encryptedMatrix = sealSecret(PURPOSES.matrix, matrixUser, newMatrixSecret);
       else if (!matrixUser) encryptedMatrix = null;
-      else if (matrixUser !== current.matrix_user && current.encrypted_matrix_password) fail('Informe novamente a senha do Matrix ao alterar o usuário.', 'SPFBL_SECRET_REENTRY_REQUIRED');
-      else if (matrixUser && !encryptedMatrix) fail('Informe a senha do Matrix.', 'SPFBL_MATRIX_INCOMPLETE');
+      else if (matrixUser !== current.matrix_user && current.encrypted_matrix_password) fail('Informe novamente a chave de acesso do Matrix ao alterar o usuário.', 'SPFBL_SECRET_REENTRY_REQUIRED');
+      else if (matrixUser && !encryptedMatrix) fail('Informe a chave de acesso do Matrix.', 'SPFBL_MATRIX_INCOMPLETE');
     }
     const row = (await client.query(
       `UPDATE spfbl_whm_servers SET name = $2, host = $3, whm_user = $4, encrypted_token = $5, matrix_user = $6, encrypted_matrix_password = $7,
@@ -155,9 +155,12 @@ const getWhmCredentials = async (id, queryable = db) => {
 const getMatrixCredentials = async (id, queryable = db) => {
   const row = await getRow(id, queryable);
   if (!row.matrix_user || !row.encrypted_matrix_password) {
-    throw new SpfblSettingsError('Este servidor não tem conexão Matrix. Salve o usuário e a senha do Matrix no servidor.', 'MATRIX_NOT_CONFIGURED', 422);
+    throw new SpfblSettingsError('Este servidor não tem conexão Matrix. Salve o usuário e a chave de acesso do Matrix no servidor.', 'MATRIX_NOT_CONFIGURED', 422);
   }
-  return { user: row.matrix_user, password: openSecret(row.encrypted_matrix_password, PURPOSES.matrix, row.matrix_user), serverId: row.id };
+  const secret = openSecret(row.encrypted_matrix_password, PURPOSES.matrix, row.matrix_user);
+  // A password saved before the Matrix moved to access keys is not a key: the provider would only count a failed login for this IP, so it is not sent.
+  if (!MATRIX_KEY_PATTERN.test(secret)) throw new SpfblSettingsError('O Matrix agora exige uma chave de acesso (a senha não funciona mais). Crie uma chave no painel do Matrix (Chaves de acesso) e salve-a na conexão deste servidor.', 'MATRIX_KEY_REQUIRED', 409);
+  return { user: row.matrix_user, password: secret, serverId: row.id };
 };
 
 // The Matrix connection that serves a domain: its server's. A domain without server has none (history only).
@@ -190,13 +193,17 @@ const matrixCredentialsToValidate = async (input, queryable = db) => {
   if (!input || typeof input !== 'object' || Array.isArray(input)) fail('Dados inválidos.', 'SPFBL_SERVER_INVALID');
   const user = given(input, 'matrix_user') ? normalizeMatrixUser(input.matrix_user) : '';
   if (!user) fail('Informe o usuário do Matrix.', 'SPFBL_MATRIX_INCOMPLETE');
-  if (given(input, 'matrix_password')) return { user, password: normalizeSecret(input.matrix_password, 'Senha Matrix') };
+  if (given(input, 'matrix_password')) return { user, password: normalizeAccessKey(input.matrix_password) };
   if (input.id) {
     const row = await getRow(input.id, queryable);
-    if (row.matrix_user === user && row.encrypted_matrix_password) return { user, password: openSecret(row.encrypted_matrix_password, PURPOSES.matrix, user) };
-    fail('Informe novamente a senha do Matrix ao alterar o usuário.', 'SPFBL_SECRET_REENTRY_REQUIRED');
+    if (row.matrix_user === user && row.encrypted_matrix_password) {
+      const saved = openSecret(row.encrypted_matrix_password, PURPOSES.matrix, user);
+      if (!MATRIX_KEY_PATTERN.test(saved)) fail('O Matrix agora exige uma chave de acesso: digite a chave (a senha salva não funciona mais).', 'SPFBL_MATRIX_KEY_INVALID');
+      return { user, password: saved };
+    }
+    fail('Informe novamente a chave de acesso do Matrix ao alterar o usuário.', 'SPFBL_SECRET_REENTRY_REQUIRED');
   }
-  fail('Informe a senha do Matrix.', 'SPFBL_MATRIX_INCOMPLETE');
+  fail('Informe a chave de acesso do Matrix.', 'SPFBL_MATRIX_INCOMPLETE');
   return null;
 };
 

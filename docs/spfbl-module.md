@@ -11,7 +11,7 @@ revisão**, **desbloqueio direto**, fila do administrador, novo bloqueio e **not
    do Super Admin e dos usuários com acesso. Desativar o módulo encerra o acesso de todos na hora.
 2. Página **SPFBL** → aba **Configurações do SPFBL** → card **Servidores** (um só modal para o servidor e a sua conexão Matrix).
    *Adicionar servidor* pede o nome, o **tipo de servidor** (hoje só cPanel/WHM), o endereço (hostname, sem https/porta/IP), o usuário e o
-   token do WHM e, se quiser coletar o histórico, o usuário e a senha **Matrix** desse servidor. Cada servidor tem **a sua** conexão Matrix
+   token do WHM e, se quiser coletar o histórico, o usuário (e-mail da conta) e a **chave de acesso** do Matrix desse servidor. Cada servidor tem **a sua** conexão Matrix
    (o Matrix mostra só 1024 registros por servidor). Cada credencial tem o seu botão **Validar credenciais** (o servidor e o Matrix):
    confere o que foi digitado **sem gravar nada**; um campo de segredo em branco, ao editar, valida com o segredo salvo (só se o endereço/usuário
    não mudou). Digitar de novo em um campo apaga o resultado da validação anterior. A validação não é obrigatória para salvar. Na lista,
@@ -148,6 +148,20 @@ decisões sobrevivem à exclusão do usuário (`actor_id` fica nulo).
 - **Layout e datas.** Tabelas minimalistas, uma linha por registro (texto longo é cortado com a dica completa ao passar o mouse). Datas
   curtas **dd/mm/aa** em todo o sistema (os campos de data nativos seguem o idioma do navegador).
 
+## Chave de acesso do Matrix
+
+O Matrix deixou de aceitar usuário e senha na API: toda consulta usa uma **chave de acesso** (`spfbl_<id>_<segredo>`, 58 caracteres), criada em
+*Chaves de acesso* no painel do Matrix, mostrada uma única vez, com os mesmos direitos da conta e validade de 1 ano, 90 dias ou sem validade
+(até 10 chaves por conta; uma chave sem uso por 180 dias é revogada). No FullPassword, cada servidor guarda a sua chave **cifrada** (o campo que
+antes guardava a senha) e a envia só no cabeçalho `Authorization`. Ao atualizar, uma conexão que ainda tem a senha antiga **não chama o Matrix**
+(cada chamada inválida contaria como falha de login do IP e levaria a um bloqueio): a coleta e a consulta avisam que falta uma chave
+(`MATRIX_KEY_REQUIRED`). Crie uma chave e salve-a em Configurações do SPFBL Report → Servidores → editar o servidor → *Chave de acesso do Matrix*.
+
+Erros de chave que o Matrix devolve (HTTP 200 com um `result` próprio) viram mensagens claras: `INVALID_KEY` e `EXPIRED` (chave não reconhecida),
+`KEY_REVOKED`, `KEY_IN_URL` e `KEY_HTTPS` (revogada; o motivo, como "180 dias sem uso", aparece quando o Matrix informa) e `BANNED` (IP bloqueado
+por falhas recentes, com o tempo de espera). Uma chave inválida ou revogada **não se resolve sozinha**: a coleta agendada espera 6 horas antes de
+tentar de novo (salvar uma chave nova encerra a espera). As ações de liberar e bloquear passam a ser confirmadas por `result: DONE`.
+
 ## Quais domínios entram na lista
 
 A importação do WHM traz só **domínios de verdade**: o domínio principal da conta, os domínios adicionais (*addon*) e os apelidos (*parked*).
@@ -171,8 +185,8 @@ nunca volta ao navegador.
   segredo de novo, e uma linha adulterada no banco é detectada.
 - WHM: o hostname é resolvido uma vez, todo endereço precisa ser IPv4 público e a conexão vai a esse IP com TLS
   verificado contra o hostname (sem DNS rebinding); porta fixa, sem redirecionamento, limites de tamanho (8 MiB) e tempo
-  (20 s por chamada, 45 s no total). Matrix: host fixo `matrix.spfbl.net`; as credenciais só trafegam no *query string*
-  que o fornecedor exige e nunca chegam a logs, erros ou auditoria.
+  (20 s por chamada, 45 s no total). Matrix: host fixo `matrix.spfbl.net`; a chave de acesso só trafega no cabeçalho
+  `Authorization: Bearer` (uma chave que aparece numa URL ou chega por HTTP é **revogada na hora** pelo Matrix) e nunca chega a logs, erros ou auditoria.
 - Todas as rotas `/api/spfbl` recusam (404) enquanto o módulo estiver desligado, mesmo para o Super Admin. Configuração,
   domínios e acessos são só do Super Admin; um usuário com acesso só consegue `GET /api/spfbl/overview` (o próprio escopo).
 - Reautenticação de uso único, ligada à ação: `modules_settings:<módulo>`, `spfbl_settings` e `spfbl_access:<usuário>`.

@@ -83,21 +83,22 @@ async function run() {
 
   // ---- Matrix transport ----
   const matrixCert = makeCert('matrix', matrix.MATRIX_HOST);
-  const mBase = { endpoint: 'history', query: 'user=ops%40example.com&password=pw', timeoutMs: 3000, connectTo: '127.0.0.1', ca: matrixCert.cert };
+  const KEY = 'spfbl_ABCD1234_' + 'k'.repeat(43);
+  const mBase = { endpoint: 'history', query: 'begin=123', authorization: `Bearer ${KEY}`, timeoutMs: 3000, connectTo: '127.0.0.1', ca: matrixCert.cert };
   const mOkPort = await listen(https.createServer(matrixCert, handler('m-ok', (_req, res) => res.end('{"result":"VALID","message":[]}'))));
   const answer = await matrix.defaultTransport({ ...mBase, port: mOkPort });
   assert.deepEqual(answer, { status: 200, body: '{"result":"VALID","message":[]}' });
-  assert.equal(seen.at(-1).host, matrix.MATRIX_HOST); assert.equal(seen.at(-1).url, '/history/?user=ops%40example.com&password=pw');
-  const full = await matrix.testConnection({ user: 'ops@example.com', password: 'pw' }, { transport: (call) => matrix.defaultTransport({ ...call, connectTo: '127.0.0.1', port: mOkPort, ca: matrixCert.cert }) });
+  assert.equal(seen.at(-1).host, matrix.MATRIX_HOST); assert.equal(seen.at(-1).url, '/history/?begin=123'); assert.equal(seen.at(-1).authorization, `Bearer ${KEY}`, 'the key goes in the Authorization header'); assert.equal(seen.at(-1).url.includes('spfbl_'), false, 'and never in the URL');
+  const full = await matrix.testConnection({ user: 'ops@example.com', password: KEY }, { transport: (call) => matrix.defaultTransport({ ...call, connectTo: '127.0.0.1', port: mOkPort, ca: matrixCert.cert }) });
   assert.equal(full.ok, true);
   const mWrongPort = await listen(https.createServer(wrong, handler('m-wrong', (_req, res) => res.end('{}'))));
   const mWrong = await elapsed(matrix.defaultTransport({ ...mBase, port: mWrongPort, ca: wrong.cert }));
   assert.equal(mWrong.error?.code, 'MATRIX_CONNECTION_FAILED'); assert.equal(seen.filter((entry) => entry.label === 'm-wrong').length, 0);
-  assert.equal(`${mWrong.error?.message}`.includes('password'), false);
+  assert.equal(`${mWrong.error?.message}`.includes('password') || `${mWrong.error?.message}`.includes(KEY), false);
   const mRedirectPort = await listen(https.createServer(matrixCert, handler('m-redirect', (_req, res) => { res.writeHead(302, { Location: 'https://evil.example.net/' }); res.end(); })));
   assert.equal((await matrix.defaultTransport({ ...mBase, port: mRedirectPort })).status, 302);
   assert.equal(seen.filter((entry) => entry.label === 'm-redirect').length, 1);
-  await assert.rejects(matrix.testConnection({ user: 'ops@example.com', password: 'pw' }, { transport: (call) => matrix.defaultTransport({ ...call, connectTo: '127.0.0.1', port: mRedirectPort, ca: matrixCert.cert }) }), { code: 'MATRIX_HTTP_UNEXPECTED' });
+  await assert.rejects(matrix.testConnection({ user: 'ops@example.com', password: KEY }, { transport: (call) => matrix.defaultTransport({ ...call, connectTo: '127.0.0.1', port: mRedirectPort, ca: matrixCert.cert }) }), { code: 'MATRIX_HTTP_UNEXPECTED' });
   const mBigPort = await listen(https.createServer(matrixCert, handler('m-big', (_req, res) => { const chunk = Buffer.alloc(16 * 1024, 'x'); const timer = setInterval(() => res.write(chunk), 1); res.on('close', () => clearInterval(timer)); })));
   const mBig = await elapsed(matrix.defaultTransport({ ...mBase, port: mBigPort, maxBytes: 64 * 1024 }));
   assert.equal(mBig.error?.code, 'MATRIX_RESPONSE_TOO_LARGE');
