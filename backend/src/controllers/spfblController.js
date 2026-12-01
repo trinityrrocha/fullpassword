@@ -519,7 +519,7 @@ const getHistorySettings = guarded('configuração do histórico', async (_req, 
 const saveHistorySettings = guarded('configuração do histórico', async (req, res) => {
   try {
     const result = await historySettings.update(req.body);
-    await audit(req, 'spfbl_history_settings_updated', 'success', { retention_days: result.retention_days, interval_minutes: result.interval_minutes, deleted: result.deleted });
+    await audit(req, 'spfbl_history_settings_updated', 'success', { retention_days: result.retention_days, interval_minutes: result.interval_minutes, sent_interval_minutes: result.sent_interval_minutes, window_start: result.window_start, window_end: result.window_end, sent_window_start: result.sent_window_start, sent_window_end: result.sent_window_end, deleted: result.deleted });
     return res.status(200).json(result);
   } catch (error) {
     if (error instanceof historySettings.HistorySettingsError) {

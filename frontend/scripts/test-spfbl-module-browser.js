@@ -52,7 +52,7 @@ const vite = await createServer({ root, server: { host: '127.0.0.1', port: 0 }, 
 const SECRETS = ['MATRIX_PASSWORD_SENTINEL_x1', 'WHMTOKENSENTINEL0123456789ABCDEF'];
 const uid = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const newState = () => ({
-  history: { retention_days: 30, interval_minutes: 60, retention_options: [30, 60, 90], interval_options: [5, 10, 15, 30, 60, 120, 180], timezone: 'America/Sao_Paulo', servers: [{ id: uid(1), name: 'Servidor Principal', matrix: true, last_run_at: '2026-11-24T09:00:00Z' }], stored: { rows: 4321, oldest_at: '2026-10-25T10:00:00Z', newest_at: '2026-11-24T10:00:00Z' }, running: false },
+  history: { retention_days: 30, interval_minutes: 60, window_start: '00:00', window_end: '23:59', sent_interval_minutes: 30, sent_window_start: '00:00', sent_window_end: '23:59', retention_options: [30, 60, 90], interval_options: [5, 10, 15, 30, 60, 120, 180], timezone: 'America/Sao_Paulo', servers: [{ id: uid(1), name: 'Servidor Principal', matrix: true, last_run_at: '2026-11-24T09:00:00Z' }], stored: { rows: 4321, oldest_at: '2026-10-25T10:00:00Z', newest_at: '2026-11-24T10:00:00Z' }, running: false },
   enabled: false, role: 'super_admin', failToggle: false, calls: [], whmCooldown: false,
   servers: [{ id: uid(1), name: 'Servidor Principal', kind: 'cpanel', host: 'srv.example.com', whm_user: 'root', has_token: true, matrix_user: 'ops@example.com', has_matrix_password: true, matrix_configured: true, sync_at: null, sync_status: null, history_last_run_at: null, domains_total: 120, domains_active: 108, updated_at: '2026-11-21T00:00:00Z' }],
   domains: [
@@ -117,7 +117,7 @@ try {
       if (![30, 60, 90].includes(body.retention_days)) return json({ code: 'SPFBL_HISTORY_RETENTION_INVALID', error: 'Escolha 30, 60 ou 90 dias de retenção.' }, 422);
       if (body.retention_days < state.history.retention_days && !body.confirm_shrink) return json({ code: 'SPFBL_HISTORY_SHRINK_CONFIRM', error: 'x', rows_to_delete: 1234 }, 409);
       const deleted = body.retention_days < state.history.retention_days ? 1234 : 0;
-      state.history = { ...state.history, retention_days: body.retention_days, interval_minutes: body.interval_minutes };
+      state.history = { ...state.history, retention_days: body.retention_days, interval_minutes: body.interval_minutes, window_start: body.window_start, window_end: body.window_end, sent_interval_minutes: body.sent_interval_minutes, sent_window_start: body.sent_window_start, sent_window_end: body.sent_window_end };
       return json({ ...state.history, deleted });
     }
     if (api === '/spfbl/history/collect' && method === 'POST') { state.history.running = true; return json({ started: true }, 202); }
@@ -340,10 +340,23 @@ try {
   await shot('settings-dialog-1280');
   assert.deepEqual(await page.getByLabel('Guardar por').locator('option').allInnerTexts(), ['30 dias', '60 dias', '90 dias']);
   await page.getByLabel('Guardar por').selectOption('90');
-  assert.deepEqual(await page.getByLabel('Coletar a cada').locator('option').allInnerTexts(), ['5 minutos', '10 minutos', '15 minutos', '30 minutos', '1 hora', '2 horas', '3 horas']);
-  await page.getByLabel('Coletar a cada').selectOption('120');
+  const received = page.locator('[data-collection="received"]'); const sentBlock = page.locator('[data-collection="sent"]');
+  assert.deepEqual(await received.locator('legend').allInnerTexts(), ['SPFBL (e-mails recebidos)']); assert.deepEqual(await sentBlock.locator('legend').allInnerTexts(), ['cPanel (e-mails enviados)']);
+  assert.deepEqual(await received.getByLabel('Coletar a cada').locator('option').allInnerTexts(), ['5 minutos', '10 minutos', '15 minutos', '30 minutos', '1 hora', '2 horas', '3 horas']);
+  assert.deepEqual(await sentBlock.getByLabel('Coletar a cada').locator('option').allInnerTexts(), ['5 minutos', '10 minutos', '15 minutos', '30 minutos', '1 hora', '2 horas', '3 horas'], 'the sent mail has the same options');
+  assert.equal(await sentBlock.getByLabel('Coletar a cada').inputValue(), '30', 'and its own value');
+  // interval, start and end share one line in each block
+  for (const block of [received, sentBlock]) {
+    const tops = await block.locator('select, input[type="time"]').evaluateAll((items) => items.map((item) => Math.round(item.getBoundingClientRect().top)));
+    assert.equal(new Set(tops).size, 1, 'interval, start hour and end hour are on one line');
+  }
+  await received.getByLabel('Coletar a cada').selectOption('120');
+  await received.getByLabel('Hora inicial').fill('08:00'); await received.getByLabel('Hora final').fill('18:30');
+  await sentBlock.getByLabel('Coletar a cada').selectOption('10'); await sentBlock.getByLabel('Hora inicial').fill('22:00'); await sentBlock.getByLabel('Hora final').fill('06:00');
+  await page.getByLabel('Guardar por').selectOption('90');
   await page.getByRole('button', { name: 'Salvar', exact: true }).click();
   await page.getByRole('status').filter({ hasText: 'Configuração do histórico salva.' }).waitFor();
+  assert.deepEqual([state.history.window_start, state.history.window_end, state.history.sent_interval_minutes, state.history.sent_window_start, state.history.sent_window_end], ['08:00', '18:30', 10, '22:00', '06:00'], 'every parameter is saved');
   assert.deepEqual([state.history.retention_days, state.history.interval_minutes], [90, 120]);
   await page.getByLabel('Guardar por').selectOption('30');
   await page.getByRole('button', { name: 'Salvar', exact: true }).click();
