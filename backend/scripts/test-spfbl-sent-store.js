@@ -191,10 +191,42 @@ async function run() {
   const shrink = await settings.update({ retention_days: 60 });
   assert.equal(shrink.retention_days, 60);
 
+  // ---------- the daily window of each collection (America/Sao_Paulo) and the separate interval of the sent mail ----------
+  const dflt = await settings.get();
+  assert.deepEqual([dflt.window_start, dflt.window_end, dflt.sent_window_start, dflt.sent_window_end], ['00:00', '23:59', '00:00', '23:59'], 'the whole day by default');
+  assert.equal(dflt.sent_interval_minutes > 0, true);
+  const changedWindows = await settings.update({ interval_minutes: 30, sent_interval_minutes: 10, window_start: '08:00', window_end: '18:30', sent_window_start: '22:00', sent_window_end: '06:00' });
+  assert.deepEqual([changedWindows.interval_minutes, changedWindows.sent_interval_minutes, changedWindows.window_start, changedWindows.window_end, changedWindows.sent_window_start, changedWindows.sent_window_end], [30, 10, '08:00', '18:30', '22:00', '06:00'], 'each collection has its own interval and window');
+  assert.equal((await settings.update({ sent_interval_minutes: 5 })).window_start, '08:00', 'leaving a field out keeps it');
+  for (const bad of [{ window_start: '8:00' }, { window_end: '24:00' }, { sent_window_start: '12:60' }, { sent_window_end: 'abc' }, { window_start: 800 }, { window_start: '10:00', window_end: '10:00' }, { sent_window_start: '09:00', sent_window_end: '09:00' }]) {
+    await assert.rejects(settings.update(bad), { code: 'SPFBL_HISTORY_WINDOW_INVALID' }, JSON.stringify(bad));
+  }
+  await assert.rejects(settings.update({ sent_interval_minutes: 45 }), { code: 'SPFBL_HISTORY_INTERVAL_INVALID' });
+  await assert.rejects(pg.query('UPDATE spfbl_settings SET history_window_end = 1440'), /./, 'the database refuses an hour outside the day');
+  const at = (hhmm) => Date.parse(`2026-11-27T${hhmm}:00-03:00`); // America/Sao_Paulo
+  assert.deepEqual([settings.inWindow(at('08:00'), 480, 1110), settings.inWindow(at('18:30'), 480, 1110), settings.inWindow(at('07:59'), 480, 1110), settings.inWindow(at('18:31'), 480, 1110)], [true, true, false, false], 'a same-day window includes both ends');
+  assert.deepEqual([settings.inWindow(at('23:00'), 1320, 360), settings.inWindow(at('03:00'), 1320, 360), settings.inWindow(at('06:00'), 1320, 360), settings.inWindow(at('12:00'), 1320, 360)], [true, true, true, false], 'a window may go past midnight');
+  assert.equal(settings.inWindow(Date.parse('2026-11-27T02:30:00Z'), 1320, 360), true, 'the clock is America/Sao_Paulo, not UTC (23:30 there)');
+  assert.deepEqual([settings.minutesOf('00:00'), settings.minutesOf('23:59'), settings.minutesOf('24:00'), settings.timeOf(1439), settings.timeOf(65)], [0, 1439, null, '23:59', '01:05']);
+  // the scheduler honours them: outside the window nothing starts; inside, the server is due at once
+  await pg.query("INSERT INTO system_modules (module_key, enabled) VALUES ('spfbl', TRUE) ON CONFLICT (module_key) DO UPDATE SET enabled = TRUE").catch(async () => pg.query("UPDATE system_modules SET enabled = TRUE WHERE module_key = 'spfbl'"));
+  await pg.query('UPDATE spfbl_whm_servers SET sent_last_run_at = NULL, sent_collected_through = NULL');
+  await pg.query("UPDATE spfbl_settings SET sent_window_start = 600, sent_window_end = 660, history_window_start = 600, history_window_end = 660");
+  const windowRan = [];
+  const windowSent = { collect: async (id) => { windowRan.push(id); return { stored: 0, windows: 1, truncated: false, failed: false }; } };
+  scheduler.resetSchedulerState();
+  assert.equal((await scheduler.tickSent({ sentService: windowSent, now: () => at('09:59') })).skipped, 'outside_window');
+  assert.equal((await scheduler.tickSent({ sentService: windowSent, now: () => at('11:01') })).skipped, 'outside_window');
+  assert.equal(windowRan.length, 0, 'nothing collected outside the window');
+  assert.equal((await scheduler.tickSent({ sentService: windowSent, now: () => at('10:00') })).ran.length, 2, 'the window opens: every server is due and collected at once');
+  assert.equal((await scheduler.tick({ collectors: { isRunning: () => false, forServer: () => { throw new Error('must not start'); } }, now: () => at('12:00') })).skipped, 'outside_window', 'the received history has its own window');
+  await pg.query('UPDATE spfbl_settings SET sent_window_start = 0, sent_window_end = 1439, history_window_start = 0, history_window_end = 1439');
+  await settings.update({ interval_minutes: 15, sent_interval_minutes: 15 });
+
   // ---------- scheduler: every server with a token, own claim, interval in minutes ----------
   await pg.query('UPDATE spfbl_whm_servers SET sent_last_run_at = NULL, sent_collected_through = NULL');
   await pg.query("INSERT INTO system_modules (module_key, enabled) VALUES ('spfbl', TRUE) ON CONFLICT (module_key) DO UPDATE SET enabled = TRUE").catch(async () => pg.query("UPDATE system_modules SET enabled = TRUE WHERE module_key = 'spfbl'"));
-  await settings.update({ interval_minutes: 15, retention_days: 30, confirm_shrink: true });
+  await settings.update({ interval_minutes: 15, sent_interval_minutes: 15, retention_days: 30, confirm_shrink: true });
   const ran = [];
   const fakeSent = { collect: async (id, options) => { ran.push([id, options.backfill]); return { stored: 3, windows: 1, truncated: false, failed: false }; } };
   let t = NOW; scheduler.resetSchedulerState();
@@ -204,7 +236,7 @@ async function run() {
   assert.equal((await scheduler.tickSent({ sentService: fakeSent, now: () => t })).skipped, 'not_due');
   t += 14 * 60 * 1000; assert.equal((await scheduler.tickSent({ sentService: fakeSent, now: () => t })).skipped, 'not_due', '14 minutes is not due on a 15-minute interval');
   t += 2 * 60 * 1000; assert.equal((await scheduler.tickSent({ sentService: fakeSent, now: () => t })).ran.length, 2, '16 minutes is due');
-  await settings.update({ interval_minutes: 60 }); t += 30 * 60 * 1000;
+  await settings.update({ sent_interval_minutes: 60 }); t += 30 * 60 * 1000;
   assert.equal((await scheduler.tickSent({ sentService: fakeSent, now: () => t })).skipped, 'not_due', '30 minutes is not due on an hourly interval');
   const failing = { collect: async () => { throw Object.assign(new Error('x'), { code: 'WHM_TIMEOUT' }); } };
   t += 40 * 60 * 1000; const bad = await scheduler.tickSent({ sentService: failing, now: () => t });

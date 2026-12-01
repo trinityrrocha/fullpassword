@@ -31,6 +31,8 @@ const tick = async ({ collectors = defaultCollectors, now = Date.now, queryable 
   if (!(await isModuleEnabled('spfbl', queryable))) return { skipped: 'module_off' };
   const config = await settings.read(queryable);
   const minutes = Number(config.history_interval_minutes);
+  // Outside the daily window nothing starts; when it opens, the first tick finds every server due and collects at once.
+  if (!settings.inWindow(now(), Number(config.history_window_start), Number(config.history_window_end))) return { skipped: 'outside_window' };
   const retention = Number(config.history_retention_days);
   const ran = [];
   for (const server of await servers.matrixServers(queryable)) {
@@ -55,11 +57,13 @@ const tick = async ({ collectors = defaultCollectors, now = Date.now, queryable 
   return ran.length ? { ran } : { skipped: 'not_due' };
 };
 
-// The sent mail of each WHM server (every server with a token, Matrix or not) is collected on the same interval. Its own claim column keeps it
+// The sent mail of each WHM server (every server with a token, Matrix or not) is collected on its own interval and daily window. Its own claim column keeps it
 // apart from the received history; a page load that tops the data up also counts as a run (the service stamps it).
 const tickSent = async ({ sentService = require('./spfblSentRuntime'), now = Date.now, queryable = db } = {}) => {
   if (!(await isModuleEnabled('spfbl', queryable))) return { skipped: 'module_off' };
-  const minutes = Number((await settings.read(queryable)).history_interval_minutes);
+  const config = await settings.read(queryable);
+  const minutes = Number(config.sent_interval_minutes);
+  if (!settings.inWindow(now(), Number(config.sent_window_start), Number(config.sent_window_end))) return { skipped: 'outside_window' };
   const ran = [];
   for (const server of await servers.listServers(queryable)) {
     const key = `sent:${server.id}`;

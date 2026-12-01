@@ -51,8 +51,12 @@ que não for reconhecido aparece como "Falha na entrega (código)" com o ícone 
 verificação verde (com o texto "Enviado" para leitores de tela). A coluna *Evento* não existe mais na lista: o evento é a primeira linha dos *Detalhes*. A tradução é refeita **a cada leitura** a partir do texto guardado, então uma
 tradução melhorada vale também para o que já foi coletado. É heurística, feita de textos conhecidos: **não foi validada com falhas reais do
 servidor** e deve ser ajustada quando houver exemplos.
-- **Coleta**: no mesmo intervalo da coleta do histórico de recebidos (card *Histórico armazenado*: **5, 10, 15 ou 30 minutos**, 1, 2 ou 3 horas;
-  migration `43_spfbl_history_interval_options.sql`) e para **todo servidor WHM com token**, tenha ou não conexão Matrix. A primeira coleta
+- **Coleta**: com o **seu próprio intervalo e a sua própria janela do dia**, definidos no modal *Retenção do histórico* (migration `44_spfbl_collection_windows.sql`),
+  no bloco *cPanel (e-mails enviados)*, separado do bloco *SPFBL (e-mails recebidos)*. Cada bloco tem na mesma linha o intervalo (**5, 10, 15 ou 30 minutos**,
+  1, 2 ou 3 horas; migration `43_spfbl_history_interval_options.sql`), a **hora inicial** e a **hora final** em que a rotina pode começar uma coleta (horário de
+  Brasília; padrão 00:00 às 23:59, o dia todo; se a final for menor que a inicial, a janela passa da meia-noite, como 22:00 às 06:00; inicial e final não podem
+  ser iguais). Fora da janela nada começa; quando ela abre, a rotina coleta na hora o que ficou para trás (os enviados pedem só o período que falta). *Coletar agora*
+  ignora a janela. A retenção continua única, para os dois. Vale para **todo servidor WHM com token**, tenha ou não conexão Matrix. A primeira coleta
   (que começa sozinha logo após a atualização) vai até 10 dias para trás (nunca além da retenção), **dia a dia**; as seguintes pedem **só o que é
   mais novo que a coleta anterior**, com uma margem de 2 minutos contra diferença de relógio entre os servidores (a chave do registro é um
   hash de mensagem, destinatário, hora e tipo, então uma linha repetida é gravada uma só vez). Uma janela que volta no limite de registros é

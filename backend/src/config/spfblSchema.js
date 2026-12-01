@@ -207,7 +207,17 @@ const SPFBL_SENT_STATEMENTS = [
   `ALTER TABLE spfbl_settings DROP CONSTRAINT IF EXISTS spfbl_settings_history_interval_options_check`,
   `UPDATE spfbl_settings SET history_interval_minutes = CASE WHEN history_interval_minutes IN (5, 10, 15, 30, 60, 120, 180) THEN history_interval_minutes WHEN history_interval_minutes = 1440 THEN 60 WHEN history_interval_minutes < 60 THEN 15 WHEN history_interval_minutes < 120 THEN 60 WHEN history_interval_minutes < 180 THEN 120 ELSE 180 END`,
   `ALTER TABLE spfbl_settings ALTER COLUMN history_interval_minutes SET DEFAULT 60`,
-  `ALTER TABLE spfbl_settings ADD CONSTRAINT spfbl_settings_history_interval_options_check CHECK (history_interval_minutes IN (5, 10, 15, 30, 60, 120, 180))`
+  `ALTER TABLE spfbl_settings ADD CONSTRAINT spfbl_settings_history_interval_options_check CHECK (history_interval_minutes IN (5, 10, 15, 30, 60, 120, 180))`,
+  `ALTER TABLE spfbl_settings ADD COLUMN IF NOT EXISTS sent_interval_minutes INTEGER`,
+  `UPDATE spfbl_settings SET sent_interval_minutes = history_interval_minutes WHERE sent_interval_minutes IS NULL`,
+  `ALTER TABLE spfbl_settings ALTER COLUMN sent_interval_minutes SET DEFAULT 60`,
+  `ALTER TABLE spfbl_settings ALTER COLUMN sent_interval_minutes SET NOT NULL`,
+  `ALTER TABLE spfbl_settings DROP CONSTRAINT IF EXISTS spfbl_settings_sent_interval_options_check`,
+  `ALTER TABLE spfbl_settings ADD CONSTRAINT spfbl_settings_sent_interval_options_check CHECK (sent_interval_minutes IN (5, 10, 15, 30, 60, 120, 180))`,
+  `ALTER TABLE spfbl_settings ADD COLUMN IF NOT EXISTS history_window_start SMALLINT NOT NULL DEFAULT 0 CHECK (history_window_start BETWEEN 0 AND 1439)`,
+  `ALTER TABLE spfbl_settings ADD COLUMN IF NOT EXISTS history_window_end SMALLINT NOT NULL DEFAULT 1439 CHECK (history_window_end BETWEEN 0 AND 1439)`,
+  `ALTER TABLE spfbl_settings ADD COLUMN IF NOT EXISTS sent_window_start SMALLINT NOT NULL DEFAULT 0 CHECK (sent_window_start BETWEEN 0 AND 1439)`,
+  `ALTER TABLE spfbl_settings ADD COLUMN IF NOT EXISTS sent_window_end SMALLINT NOT NULL DEFAULT 1439 CHECK (sent_window_end BETWEEN 0 AND 1439)`
 ];
 
 const ensureSpfblSchema = async (client) => {

@@ -45,7 +45,8 @@ const safeMetadata = (metadata) => {
   if (['direct', 'review'].includes(m.mode)) out.mode = m.mode;
   if (['WHITELISTED', 'BLOCKED', 'NONE', 'UNKNOWN'].includes(m.provider_status)) out.provider_status = m.provider_status;
   if (['sent', 'smtp_skipped', 'none'].includes(m.notification)) out.notification = m.notification;
-  for (const key of ['pages', 'rows', 'windows', 'retention_days', 'interval_minutes', 'deleted', 'domains_removed', 'domains_kept', 'ok', 'failed']) if (Number.isInteger(m[key]) && m[key] >= 0 && m[key] < 1e7) out[key] = m[key];
+  for (const key of ['pages', 'rows', 'windows', 'retention_days', 'interval_minutes', 'sent_interval_minutes', 'deleted', 'domains_removed', 'domains_kept', 'ok', 'failed']) if (Number.isInteger(m[key]) && m[key] >= 0 && m[key] < 1e7) out[key] = m[key];
+  for (const key of ['window_start', 'window_end', 'sent_window_start', 'sent_window_end']) if (typeof m[key] === 'string' && /^\d{2}:\d{2}$/.test(m[key])) out[key] = m[key];
   if (typeof m.capped === 'boolean') out.capped = m.capped;
   if (typeof m.remove_domains === 'boolean') out.remove_domains = m.remove_domains;
   if (typeof m.server === 'string' && /^[^\u0000-\u001f<>]{1,80}$/.test(m.server)) out.server = m.server;
