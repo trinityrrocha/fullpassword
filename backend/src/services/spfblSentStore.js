@@ -5,7 +5,10 @@ const db = require('../config/database');
 // the message id, recipient, attempt time and type, so a line read twice (the collection overlaps on purpose) is stored once.
 const keyOf = (record) => crypto.createHash('sha256').update(record.id).digest('hex');
 
-const upsert = async (serverId, records, queryable = db) => {
+const upsert = async (serverId, input, queryable = db) => {
+  // The same line can come twice in one read (a message with the same recipient and attempt, or the two calls overlapping). One statement cannot touch
+  // a row twice (PostgreSQL 21000), so each key is kept once, the last one seen.
+  const records = [...new Map(input.map((record) => [keyOf(record), record])).values()];
   let stored = 0;
   for (let from = 0; from < records.length; from += 500) {
     const slice = records.slice(from, from + 500);
