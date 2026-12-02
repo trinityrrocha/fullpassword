@@ -14,8 +14,10 @@ const toRow = (r) => ({
 });
 
 // Upsert page by page. Identity columns and the original result never change; only the provider status is refreshed.
-const upsertRows = async (rows, integration, queryable = db) => {
-  if (!rows.length) return 0;
+const upsertRows = async (input, integration, queryable = db) => {
+  if (!input.length) return 0;
+  // The provider can repeat a record inside one page; a single statement cannot touch a row twice (PostgreSQL 21000), so each id is kept once (the last).
+  const rows = [...new Map(input.map((row) => [row.id, row])).values()];
   const col = (key) => rows.map((r) => r[key]);
   const result = await queryable.query(`INSERT INTO spfbl_history_records
       (record_id, integration_hash, domain, recipient, sender, from_address, replyto, result, provider_status, provider_key, arrival_at)

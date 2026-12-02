@@ -100,6 +100,15 @@ async function run() {
   assert.deepEqual([paged.page, paged.pages, paged.rows.length], [3, 3, 1], 'a page past the end lands on the last one');
   assert.equal((await store.search({ sinceUnix: sec(24 * 60) })).period, 6, 'no server filter: every server');
 
+  // the same line twice in one batch is stored once (a single statement cannot touch a row twice: PostgreSQL error 21000)
+  await pg.query('DELETE FROM spfbl_sent_records WHERE server_id = $1', [S2]);
+  assert.equal(await store.upsert(S2, [norm(raw(7)), norm(raw(7)), norm(raw(8)), norm(raw(7, { message: 'second copy' }))]), 2, 'three copies of one line and another line: two rows');
+  assert.equal((await pg.query("SELECT detail->>'message' m FROM spfbl_sent_records WHERE server_id = $1 AND detail->>'msgid' = 'm7'", [S2])).rows[0].m, 'second copy', 'the last copy wins');
+  const repository = require('../src/services/spfblHistoryRepository');
+  const histRow = (id, status) => ({ id, recipient: 'a@exemplo.test', sender: 's@x.test', from: 's@x.test', replyto: '', result: 'ACCEPT', provider_status: status, provider_key: `k${id}`, timestamp: sec(5) });
+  assert.equal(await repository.upsertRows([histRow('h1', 'NONE'), histRow('h1', 'WHITELISTED'), histRow('h2', 'NONE')], 'i'.repeat(64)), 2, 'a record repeated inside one page of the received history is stored once');
+  await pg.query("DELETE FROM spfbl_history_records WHERE integration_hash = $1", ['i'.repeat(64)]);
+
   // ---------- service: reads from the database, collects in windows, tops up, scope ----------
   let clock = NOW; const asked = []; let serverRecords = []; let fail = null;
   const settingsRetention = async () => Number((await settings.read()).history_retention_days);
