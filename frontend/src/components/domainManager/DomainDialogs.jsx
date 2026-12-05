@@ -1,9 +1,9 @@
 import { useEffect, useId, useState } from 'react';
 import { X } from 'lucide-react';
 import FormDialog from '../FormDialog';
-import { addDomain, getDomainAlerts, getDomainDetail, getDomainMailSettings, importDomains, saveDomainAlerts, saveDomainMailSettings, saveDomainSettings } from '../../services/domainManagerService';
+import { addDomain, checkDomainRbl, getDomainAlerts, getDomainDetail, getDomainMailSettings, importDomains, saveDomainAlerts, saveDomainMailSettings, saveDomainSettings } from '../../services/domainManagerService';
 import { describeError, formatDateTime, formatDay, formatIsoDateTime } from '../../utils/spfbl';
-import { mailSectionStatus, DKIM_SELECTOR_LIMIT, DOMAIN_SELECTOR_LIMIT, MAX_ALERT_EMAILS, MAX_IMPORT, mailMarker, mailMessages, mailStatusLabel, parseSelectorList, parseServerList, selectorProblems, serverProblems, SOURCE_LABELS, canSaveAlerts, isValidEmail, changeValue, dnssecLabel, errorLabel, expiryInfo, fieldLabel, lookupLabel, parseDomainList, sslLabel, TONE_CLASSES } from '../../utils/domainManager';
+import { RBL_LABELS, mailSectionStatus, rblDailyCapacity, rblMarker, rblResultText, DKIM_SELECTOR_LIMIT, DOMAIN_SELECTOR_LIMIT, MAX_ALERT_EMAILS, MAX_IMPORT, mailMarker, mailMessages, mailStatusLabel, parseSelectorList, parseServerList, selectorProblems, serverProblems, SOURCE_LABELS, canSaveAlerts, isValidEmail, changeValue, dnssecLabel, errorLabel, expiryInfo, fieldLabel, lookupLabel, parseDomainList, sslLabel, TONE_CLASSES } from '../../utils/domainManager';
 
 const fieldClass = 'w-full rounded-md border border-slate-300 bg-white px-2.5 py-2 text-sm outline-hidden focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200';
 const primaryButton = 'rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-60';
@@ -94,6 +94,8 @@ const syncStatusText = (settings) => {
 };
 
 // The one settings card of the Domain Manager (opened by the icon in the page header).
+const intBetween = (value, min, max) => /^\d+$/.test(String(value).trim()) && Number(value) >= min && Number(value) <= max;
+
 export function SettingsDialog({ settings, onClose, onSaved }) {
   const id = useId();
   const [days, setDays] = useState(String(settings.check_interval_days));
@@ -105,6 +107,13 @@ export function SettingsDialog({ settings, onClose, onSaved }) {
   const [reportWarn, setReportWarn] = useState(settings.dmarc_no_report_warning !== false);
   const [syncOn, setSyncOn] = useState(settings.domain_sync_enabled !== false);
   const [syncHours, setSyncHours] = useState(String(settings.domain_sync_interval_hours ?? 6));
+  const rblSaved = settings.rbl || {};
+  const [rblOn, setRblOn] = useState(rblSaved.enabled === true);
+  const [rblBatch, setRblBatch] = useState(String(rblSaved.batch_size ?? 5));
+  const [rblHours, setRblHours] = useState(String(rblSaved.interval_hours ?? 6));
+  const [rblPerDay, setRblPerDay] = useState(String(rblSaved.domains_per_day ?? 50));
+  const [rblRecheck, setRblRecheck] = useState(String(rblSaved.recheck_hours ?? 24));
+  const [rblZones, setRblZones] = useState(rblSaved.zones || []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const save = async (event) => {
@@ -114,7 +123,11 @@ export function SettingsDialog({ settings, onClose, onSaved }) {
     // Hidden fields are not validated and keep their saved values: turning the check off must never be blocked by a draft in a field you cannot see.
     const problem = (!validDays(days) && 'Informe o intervalo das consultas de vencimento de 1 a 30 dias.')
       || (mailOn && !validDays(mailDays) && 'Informe o intervalo da verificação de e-mail de 1 a 30 dias.')
-      || (mailOn && (selectorList.length === 0 ? 'Informe ao menos um seletor DKIM.' : selectorProblems(selectorList, DKIM_SELECTOR_LIMIT))) || serverProblems(serverList);
+      || (mailOn && (selectorList.length === 0 ? 'Informe ao menos um seletor DKIM.' : selectorProblems(selectorList, DKIM_SELECTOR_LIMIT))) || serverProblems(serverList)
+      || (rblOn && ((!intBetween(rblBatch, 1, 100) && 'Informe de 1 a 100 domínios por rodada das listas de bloqueio.')
+        || (!intBetween(rblPerDay, 1, 5000) && 'Informe de 1 a 5000 domínios por dia nas listas de bloqueio.')
+        || (!intBetween(rblRecheck, 1, 720) && 'Informe o intervalo mínimo entre duas verificações do mesmo domínio de 1 a 720 horas.')
+        || (rblZones.length === 0 && 'Escolha ao menos uma lista de bloqueio.')));
     if (problem) { setError(problem); return; }
     setBusy(true); setError('');
     try {
@@ -123,7 +136,10 @@ export function SettingsDialog({ settings, onClose, onSaved }) {
         mail_check_interval_days: mailOn ? Number(mailDays) : Number(settings.mail_check_interval_days ?? 7),
         dkim_selectors: mailOn ? selectorList : (settings.dkim_selectors || []), dns_servers: serverList,
         ssl_check_enabled: sslOn, dmarc_no_report_warning: reportWarn,
-        domain_sync_enabled: syncOn, domain_sync_interval_hours: Number(syncHours)
+        domain_sync_enabled: syncOn, domain_sync_interval_hours: Number(syncHours),
+        // Turned off, the fields keep what is saved (a draft in a hidden field must not block, or change, anything).
+        rbl: rblOn ? { enabled: true, batch_size: Number(rblBatch), interval_hours: Number(rblHours), domains_per_day: Number(rblPerDay), recheck_hours: Number(rblRecheck), zones: rblZones }
+          : { enabled: false, batch_size: rblSaved.batch_size ?? 5, interval_hours: rblSaved.interval_hours ?? 6, domains_per_day: rblSaved.domains_per_day ?? 50, recheck_hours: rblSaved.recheck_hours ?? 24, zones: rblSaved.zones || [] }
       });
       await onSaved(); onClose();
     } catch (failure) { setError(describeError(failure, 'Não foi possível salvar.')); } finally { setBusy(false); }
@@ -173,6 +189,42 @@ export function SettingsDialog({ settings, onClose, onSaved }) {
               <SettingRow stack title="Seletores DKIM testados (um por linha)" description={`${parseSelectorList(selectors).length} de ${DKIM_SELECTOR_LIMIT}. O DNS não lista os seletores de um domínio: só os desta lista (e os de cada domínio) são procurados.`}>
                 <textarea aria-label="Seletores DKIM testados (um por linha)" value={selectors} onChange={(event) => setSelectors(event.target.value)} rows={3} spellCheck={false} className={`${fieldClass} font-mono`} />
                 <button type="button" onClick={() => setSelectors((settings.default_dkim_selectors || []).join('\n'))} className="mt-1 rounded px-1 text-xs font-medium text-indigo-700 underline">Restaurar a lista padrão</button>
+              </SettingRow>
+            </>
+          )}
+        </section>
+        <section aria-label="Reputação em listas de bloqueio" className="border-t border-slate-200 pt-2">
+          <GroupTitle>Reputação em listas de bloqueio (RBL)</GroupTitle>
+          <SettingRow title="Verificar a reputação dos domínios em listas de bloqueio" titleId={`${id}-rbl`} description="Consulta listas públicas (Spamhaus, SpamCop...) pelo DNS com os endereços dos servidores de e-mail (MX) de cada domínio e mostra na lista se algum está listado. Mesmo princípio do plugin check_rbl. Desligado por padrão.">
+            <Switch id={`${id}-rbl-switch`} labelId={`${id}-rbl`} checked={rblOn} onChange={setRblOn} />
+          </SettingRow>
+          {rblOn && (
+            <>
+              <SettingRow title="Domínios por rodada" description="Quantos domínios cada rodada verifica, os verificados há mais tempo primeiro.">
+                <input type="number" aria-label="Domínios por rodada" min={1} max={100} step={1} value={rblBatch} onChange={(event) => setRblBatch(event.target.value)} className={small} />
+              </SettingRow>
+              <SettingRow title="Intervalo entre as rodadas">
+                <select aria-label="Intervalo entre as rodadas (horas)" value={rblHours} onChange={(event) => setRblHours(event.target.value)} className={`${fieldClass} !w-auto !py-1`}>
+                  {(rblSaved.hours_options || [1, 2, 3, 4, 6, 8, 12, 24]).map((hours) => <option key={hours} value={hours}>{hours} {hours === 1 ? 'hora' : 'horas'}</option>)}
+                </select>
+              </SettingRow>
+              <SettingRow title="Máximo de domínios por dia" description={`Teto que não é ultrapassado, mesmo com rodadas maiores. Com estes valores passam até ${rblDailyCapacity({ batch_size: rblBatch, interval_hours: rblHours, domains_per_day: rblPerDay })} domínios por dia.${rblSaved.today ? ` Hoje: ${rblSaved.today.domains} domínios e ${rblSaved.today.queries} consultas às listas.` : ''}`}>
+                <input type="number" aria-label="Máximo de domínios por dia" min={1} max={5000} step={1} value={rblPerDay} onChange={(event) => setRblPerDay(event.target.value)} className={small} />
+              </SettingRow>
+              <SettingRow title="Intervalo mínimo entre duas verificações do mesmo domínio (horas)">
+                <input type="number" aria-label="Intervalo mínimo entre verificações do mesmo domínio (horas)" min={1} max={720} step={1} value={rblRecheck} onChange={(event) => setRblRecheck(event.target.value)} className={small} />
+              </SettingRow>
+              <SettingRow stack title="Listas consultadas" description="Cada lista tem um limite de consultas próprio. Spamhaus e outras recusam resolvedores públicos (Google, Cloudflare): use o DNS do próprio servidor ou um resolvedor local, na seção Servidores DNS.">
+                <ul aria-label="Listas consultadas" className="grid gap-1 sm:grid-cols-2">
+                  {(rblSaved.catalog || []).map((item) => (
+                    <li key={item.zone}>
+                      <label className="flex items-start gap-2 text-sm text-slate-700">
+                        <input type="checkbox" checked={rblZones.includes(item.zone)} onChange={(event) => setRblZones((current) => (event.target.checked ? [...current, item.zone] : current.filter((zone) => zone !== item.zone)))} className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600" />
+                        <span><span className="font-medium text-slate-900">{item.name}</span> <span className="text-xs text-slate-500">({item.zone})</span>{item.note && <span className="block text-xs text-slate-600">{item.note}</span>}</span>
+                      </label>
+                    </li>
+                  ))}
+                </ul>
               </SettingRow>
             </>
           )}
@@ -251,18 +303,64 @@ function MailSection({ mail }) {
   );
 }
 
-export function DomainDetailDialog({ domain: initial, changes: initialChanges, mail: initialMail, onClose }) {
+// The reputation of the domain in the block lists: the verdict, the addresses looked up and what each list answered (only what is not "clear").
+function RblSection({ rbl, enabled, canCheck, busy, error, onCheck }) {
+  const marker = rblMarker(rbl);
+  return (
+    <section aria-labelledby="dm-rbl-title" data-rbl-section>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 id="dm-rbl-title" className="text-sm font-semibold text-slate-900">Reputação em listas de bloqueio (RBL)</h3>
+        {canCheck && enabled && <button type="button" disabled={busy} onClick={onCheck} className={`${secondaryButton} !px-3 !py-1`}>{busy ? 'Verificando…' : 'Verificar agora'}</button>}
+      </div>
+      {error && <p role="alert" className={`${errorBox} mt-2`}>{error}</p>}
+      {!rbl ? <p className="mt-1 text-sm text-slate-600">{enabled ? 'Ainda não verificado: a verificação segue o agendamento das configurações.' : 'A verificação em listas de bloqueio está desligada nas configurações.'}</p> : (
+        <div className="mt-1 space-y-2 text-sm">
+          <p className={`${rbl.status === 'listed' ? 'text-red-800' : rbl.status === 'clean' ? 'text-green-800' : 'text-slate-700'} font-medium`}>
+            <span aria-hidden="true">{marker.mark} </span>{RBL_LABELS[rbl.status]}{rbl.status === 'listed' ? ` em ${rbl.listed} de ${rbl.zones} listas` : rbl.status === 'clean' ? ` (${rbl.zones} listas consultadas)` : ''}
+            <span className="font-normal text-slate-600"> · {formatDateTime(rbl.checked_at)}</span>
+          </p>
+          {rbl.ips.length > 0 && <p className="text-slate-700">Endereços verificados: {rbl.ips.map((item) => `${item.ip} (${item.host})`).join(', ')}.</p>}
+          {rbl.status === 'no_ip' && <p className="text-slate-600">O domínio não tem servidor de e-mail com endereço público para consultar.</p>}
+          {rbl.blocked_zones?.length > 0 && <p role="note" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-amber-900">Estas listas recusaram a consulta: {rbl.blocked_zones.join(', ')}. Elas bloqueiam resolvedores públicos; use o DNS do próprio servidor ou um resolvedor local nas configurações.</p>}
+          {rbl.results.length > 0 && (
+            <ul aria-label="Respostas das listas" className="divide-y divide-slate-100 rounded-md border border-slate-200">
+              {rbl.results.map((item) => (
+                <li key={`${item.zone}-${item.ip || 'domain'}`} className="flex flex-wrap items-baseline justify-between gap-x-3 px-3 py-1.5">
+                  <span className="font-medium text-slate-900">{item.zone}<span className="font-normal text-slate-600">{item.ip ? ` · ${item.ip}` : ' · domínio'}</span></span>
+                  <span className={item.state === 'listed' ? 'text-red-800' : 'text-slate-700'}>{rblResultText(item)}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+export function DomainDetailDialog({ domain: initial, changes: initialChanges, mail: initialMail, rbl: initialRbl, isAdmin = false, rblEnabled = false, onChanged, onClose }) {
   const [domain, setDomain] = useState(initial);
   const [changes, setChanges] = useState(initialChanges || null);
   const [mail, setMail] = useState(initialMail);
+  const [rbl, setRbl] = useState(initialRbl ?? null);
+  const [rblBusy, setRblBusy] = useState(false);
+  const [rblError, setRblError] = useState('');
   const [error, setError] = useState('');
   useEffect(() => {
-    if (initialChanges && initialMail !== undefined) return undefined;
+    if (initialChanges && initialMail !== undefined && initialRbl !== undefined) return undefined;
     let active = true;
-    getDomainDetail(initial.id).then((data) => { if (active) { setDomain(data.domain); setChanges(data.changes); setMail(data.mail ?? null); } })
+    getDomainDetail(initial.id).then((data) => { if (active) { setDomain(data.domain); setChanges(data.changes); setMail(data.mail ?? null); setRbl(data.rbl ?? null); } })
       .catch((failure) => { if (active) setError(describeError(failure, 'Não foi possível carregar o histórico.')); });
     return () => { active = false; };
-  }, [initial.id, initialChanges, initialMail]);
+  }, [initial.id, initialChanges, initialMail, initialRbl]);
+  const checkRbl = async () => {
+    setRblBusy(true); setRblError('');
+    try {
+      const result = await checkDomainRbl(initial.id);
+      setRbl(result.rbl ?? null); setChanges(result.changes); setDomain(result.domain);
+      if (onChanged) onChanged();
+    } catch (failure) { setRblError(describeError(failure, 'Não foi possível verificar o domínio nas listas de bloqueio.')); } finally { setRblBusy(false); }
+  };
   const snap = domain.snapshot;
   const expiry = expiryInfo(snap);
   return (
@@ -283,6 +381,7 @@ export function DomainDetailDialog({ domain: initial, changes: initialChanges, m
           </dl>
         )}
         <MailSection mail={mail} />
+        {(rblEnabled || rbl) && <RblSection rbl={rbl} enabled={rblEnabled} canCheck={isAdmin} busy={rblBusy} error={rblError} onCheck={checkRbl} />}
         <section aria-labelledby="dm-changes-title">
           <h3 id="dm-changes-title" className="text-sm font-semibold text-slate-900">Mudanças detectadas</h3>
           {error && <p role="alert" className={`${errorBox} mt-2`}>{error}</p>}

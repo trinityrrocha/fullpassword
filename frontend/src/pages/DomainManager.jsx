@@ -6,7 +6,7 @@ import PaginationBar from '../components/PaginationBar';
 import { AddDomainDialog, AlertsDialog, DomainDetailDialog, SettingsDialog } from '../components/domainManager/DomainDialogs';
 import { checkDomain, listDomains, removeDomain, syncDomains } from '../services/domainManagerService';
 import { describeError, formatDateTime } from '../utils/spfbl';
-import { SOURCE_LABELS, TONE_CLASSES, alertsLabel, mailMarker, errorLabel, expiryInfo, lookupLabel, sslLabel, syncSummary } from '../utils/domainManager';
+import { SOURCE_LABELS, TONE_CLASSES, alertsLabel, mailMarker, rblMarker, errorLabel, expiryInfo, lookupLabel, sslLabel, syncSummary } from '../utils/domainManager';
 
 const primaryButton = 'inline-flex h-10 items-center rounded-md bg-indigo-600 px-3 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-60';
 const secondaryButton = 'inline-flex h-10 items-center rounded-md border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60';
@@ -49,7 +49,7 @@ export default function DomainManager() {
     try {
       const result = await checkDomain(domain.id);
       reload();
-      setDialog({ kind: 'detail', domain: result.domain, changes: result.changes, mail: result.mail });
+      setDialog({ kind: 'detail', domain: result.domain, changes: result.changes, mail: result.mail, rbl: result.rbl });
     } catch (error) {
       setMessage({ type: 'error', text: describeError(error, 'Não foi possível consultar o domínio.') });
     } finally { setBusyId(null); }
@@ -81,7 +81,12 @@ export default function DomainManager() {
   const isAdmin = data.role === 'super_admin';
   // The columns are a grid shared by the header and every row, so the values line up. The SSL column goes away when the check is off.
   const sslOn = data.settings?.ssl_check_enabled !== false;
-  const grid = sslOn ? 'md:grid-cols-[minmax(9rem,1fr)_10.5rem_6.5rem_8rem_8.5rem_6rem_7.5rem_6.5rem]' : 'md:grid-cols-[minmax(9rem,1fr)_10.5rem_6.5rem_8rem_8.5rem_7.5rem_6.5rem]';
+  // The block-list column shows when the look-up is on (or when a row already has a verdict, for an account that only sees its domains).
+  const rblOn = data.settings?.rbl?.enabled === true || data.domains.some((domain) => domain.rbl);
+  // Whole class names: the style sheet is built from the text of the source, so a template assembled at run time would not be found.
+  const grid = sslOn
+    ? (rblOn ? 'md:grid-cols-[minmax(9rem,1fr)_10.5rem_6.5rem_8rem_8.5rem_6rem_6.5rem_7.5rem_6.5rem]' : 'md:grid-cols-[minmax(9rem,1fr)_10.5rem_6.5rem_8rem_8.5rem_6rem_7.5rem_6.5rem]')
+    : (rblOn ? 'md:grid-cols-[minmax(9rem,1fr)_10.5rem_6.5rem_8rem_8.5rem_6.5rem_7.5rem_6.5rem]' : 'md:grid-cols-[minmax(9rem,1fr)_10.5rem_6.5rem_8rem_8.5rem_7.5rem_6.5rem]');
   const sortHeader = (key, label) => (
     <button type="button" onClick={() => { setSort(key); setPage(1); }} aria-pressed={sort === key} title={`Ordenar por ${label.toLowerCase()}`}
       className={`inline-flex items-center gap-1 rounded text-left text-xs font-semibold uppercase tracking-wide hover:text-slate-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-600 ${sort === key ? 'text-indigo-700' : 'text-slate-600'}`}>
@@ -127,6 +132,7 @@ export default function DomainManager() {
           <div>{plainHeader('DKIM')}</div>
           <div>{plainHeader('DMARC')}</div>
           {sslOn && <div>{plainHeader('SSL')}</div>}
+          {rblOn && <div>{plainHeader('RBL')}</div>}
           <div>{sortHeader('checked', 'Consulta')}</div>
           <div className="text-right"><span className="sr-only">Ações</span></div>
         </div>
@@ -159,6 +165,10 @@ export default function DomainManager() {
                   })}
                 </div>
                 {sslOn && <div className="whitespace-nowrap text-sm text-slate-700"><span className="sr-only">Certificado SSL: </span>{sslLabel(domain.snapshot?.ssl?.state)}</div>}
+                {rblOn && (() => {
+                  const marker = rblMarker(domain.rbl);
+                  return <span data-rbl-cell title={marker.title} className={`flex items-center gap-1 whitespace-nowrap text-xs ${MAIL_TONES[marker.tone]}`}><span className="font-medium md:sr-only">RBL</span><span aria-hidden="true">{marker.mark}</span><span className="sr-only">{marker.status}, </span><span>{marker.text}</span></span>;
+                })()}
                 <div className="whitespace-nowrap text-xs text-slate-600">
                   <span className="sr-only">Última consulta: </span>
                   {domain.snapshot ? formatDateTime(domain.snapshot.checked_at) : 'Aguardando'}
@@ -188,7 +198,7 @@ export default function DomainManager() {
       {dialog?.kind === 'settings' && <SettingsDialog settings={data.settings} onClose={() => setDialog(null)} onSaved={reload} />}
       {dialog?.kind === 'generator' && <RecordGeneratorDialog onClose={() => setDialog(null)} />}
       {dialog?.kind === 'alerts' && <AlertsDialog domain={dialog.domain} onClose={() => setDialog(null)} onSaved={reload} />}
-      {dialog?.kind === 'detail' && <DomainDetailDialog domain={dialog.domain} changes={dialog.changes} mail={dialog.mail} onClose={() => setDialog(null)} />}
+      {dialog?.kind === 'detail' && <DomainDetailDialog domain={dialog.domain} changes={dialog.changes} mail={dialog.mail} rbl={dialog.rbl} isAdmin={isAdmin} rblEnabled={data.settings?.rbl?.enabled === true} onChanged={reload} onClose={() => setDialog(null)} />}
     </div>
   );
 }

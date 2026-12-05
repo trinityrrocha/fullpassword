@@ -43,7 +43,17 @@ const tick = async ({ service = getService(), alerts = getAlertService(), querya
         }
       }
     } catch (error) { safeLogError('Falha ao reservar verificações de e-mail.', { name: error?.name, code: error?.code }, { includeStack: false }); }
-    if (now() < pausedUntil) return { skipped: 'paused', mail_checked: mailChecked };
+    // Block-list look-ups: a round only when its interval has passed, with the domains per round and the daily ceiling of the settings. Their own slot of
+    // the tick: a slow or refusing list never stalls the registry look-ups.
+    let rblChecked = 0;
+    try {
+      for (const id of await service.claimRblBatch()) {
+        try { await service.checkRbl(id); rblChecked += 1; } catch (error) {
+          safeLogError('Falha na verificação de listas de bloqueio de um domínio.', { name: error?.name, code: error?.code }, { includeStack: false });
+        }
+      }
+    } catch (error) { safeLogError('Falha ao reservar verificações de listas de bloqueio.', { name: error?.name, code: error?.code }, { includeStack: false }); }
+    if (now() < pausedUntil) return { skipped: 'paused', mail_checked: mailChecked, rbl_checked: rblChecked };
     const due = (await queryable.query(
       `UPDATE dm_domains SET next_check_at = $2 WHERE id IN (
          SELECT id FROM dm_domains WHERE active AND next_check_at <= $1 ORDER BY next_check_at LIMIT ${BATCH} FOR UPDATE SKIP LOCKED)
@@ -60,7 +70,7 @@ const tick = async ({ service = getService(), alerts = getAlertService(), querya
       }
       if (throttled >= BREAKER_LIMIT) { pausedUntil = now() + PAUSE_MS; break; }
     }
-    return { checked, claimed: due.length, mail_checked: mailChecked };
+    return { checked, claimed: due.length, mail_checked: mailChecked, rbl_checked: rblChecked };
   } finally {
     busy = false;
   }

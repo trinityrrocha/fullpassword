@@ -20,9 +20,11 @@ const ERROR_LABELS = Object.freeze({
   DNS_NO_ADDRESS: 'Servidor do registro sem endereço.'
 });
 const SSL_LABELS = Object.freeze({ valid: 'Válido', expired: 'Vencido', invalid: 'Inválido', none: 'Sem HTTPS', error: 'Não verificado' });
-const FIELD_LABELS = Object.freeze({ expires_on: 'Vencimento', nameservers: 'Servidores DNS', dnssec: 'DNSSEC', rdap_statuses: 'Status do registro', ssl_state: 'Certificado SSL', registrar: 'Registrador', spf_status: 'SPF', spf_record: 'Registro SPF', dmarc_status: 'DMARC', dmarc_policy: 'Política DMARC', dkim_status: 'DKIM' });
+const FIELD_LABELS = Object.freeze({ rbl_status: 'Reputação RBL', expires_on: 'Vencimento', nameservers: 'Servidores DNS', dnssec: 'DNSSEC', rdap_statuses: 'Status do registro', ssl_state: 'Certificado SSL', registrar: 'Registrador', spf_status: 'SPF', spf_record: 'Registro SPF', dmarc_status: 'DMARC', dmarc_policy: 'Política DMARC', dkim_status: 'DKIM' });
 const MAIL_STATUS_LABELS = Object.freeze({ ok: 'Válido', warning: 'Aviso', fail: 'Falha', absent: 'Ausente', not_found: 'Não encontrado', inconclusive: 'Inconclusivo' });
-const VALUE_LABELS = Object.freeze({ true: 'ativo', false: 'desativado', ...SSL_LABELS, ...MAIL_STATUS_LABELS });
+// Reputation in block lists (RBL): the verdict of the last look-up.
+export const RBL_LABELS = Object.freeze({ clean: 'Limpo', listed: 'Listado', inconclusive: 'Sem resposta', no_ip: 'Sem endereço' });
+const VALUE_LABELS = Object.freeze({ true: 'ativo', false: 'desativado', ...SSL_LABELS, ...MAIL_STATUS_LABELS, ...RBL_LABELS });
 
 export const lookupLabel = (snapshot) => (snapshot ? LOOKUP_LABELS[snapshot.lookup_status] || 'Consultado' : 'Aguardando consulta');
 export const errorLabel = (code) => ERROR_LABELS[code] || (code ? 'Falha na consulta.' : '');
@@ -31,7 +33,7 @@ export const fieldLabel = (field) => FIELD_LABELS[field] || field;
 export const changeValue = (field, value) => {
   if (value === null || value === undefined || value === '') return '—';
   if (field === 'expires_on') return formatDay(value) || value;
-  return ['dnssec', 'ssl_state', 'spf_status', 'dmarc_status', 'dkim_status'].includes(field) ? VALUE_LABELS[value] || value : value;
+  return ['dnssec', 'ssl_state', 'spf_status', 'dmarc_status', 'dkim_status', 'rbl_status'].includes(field) ? VALUE_LABELS[value] || value : value;
 };
 export const dnssecLabel = (value) => (value === true ? 'Ativo' : value === false ? 'Desativado' : '—');
 
@@ -158,3 +160,17 @@ export const syncSummary = (result) => {
   if (failed.length === 0) return { type: 'success', text: head };
   return { type: result.ok > 0 ? 'success' : 'error', text: `${head} Falha em: ${failed.join(', ')}.` };
 };
+
+// The marker of the block-list reputation in the list: a glyph AND words, never only a colour.
+const RBL_MARKS = Object.freeze({ clean: '✓', listed: '✗', inconclusive: '…', no_ip: '—' });
+const RBL_TONES = Object.freeze({ clean: 'ok', listed: 'danger', inconclusive: 'muted', no_ip: 'muted' });
+export const rblMarker = (rbl) => {
+  if (!rbl) return { mark: '·', status: 'Não verificado', text: 'não verificado', tone: 'muted', title: 'Reputação RBL: ainda não verificada' };
+  const status = RBL_LABELS[rbl.status] || 'Não verificado';
+  const text = rbl.status === 'listed' ? `${rbl.listed} ${rbl.listed === 1 ? 'lista' : 'listas'}` : rbl.status === 'clean' ? 'limpo' : rbl.status === 'inconclusive' ? 'sem resposta' : rbl.status === 'no_ip' ? 'sem IP' : '';
+  return { mark: RBL_MARKS[rbl.status] || '·', status, text, tone: RBL_TONES[rbl.status] || 'muted', title: `Reputação RBL: ${status}${rbl.status === 'listed' ? ` (${rbl.listed} de ${rbl.zones} listas)` : rbl.zones ? ` (${rbl.zones} listas consultadas)` : ''}` };
+};
+const RBL_ERRORS = Object.freeze({ ETIMEOUT: 'sem resposta (tempo esgotado)', ESERVFAIL: 'o servidor DNS falhou', ECONNREFUSED: 'o servidor DNS recusou a conexão', BAD_ANSWER: 'resposta inesperada da lista', DNS_BUDGET: 'limite de consultas do domínio' });
+export const rblResultText = (item) => (item.state === 'listed' ? `Listado${item.code ? ` (${item.code})` : ''}` : item.state === 'blocked' ? 'A lista recusou a consulta' : (RBL_ERRORS[item.code] || `Falha na consulta${item.code ? ` (${item.code})` : ''}`));
+// How many domains the settings let through in a day: the rounds of the day (24 / interval) times the batch, never past the daily ceiling.
+export const rblDailyCapacity = ({ batch_size: batch, interval_hours: hours, domains_per_day: perDay }) => Math.min(Number(perDay) || 0, Math.floor(24 / (Number(hours) || 24)) * (Number(batch) || 0));
