@@ -170,3 +170,18 @@ console.log('sync helper tests passed');
 
 assert.deepEqual([-3, 0, 14, 15, 30, 31, 359].map(dash.expiryTone), ['danger', 'danger', 'danger', 'warning', 'warning', 'ok', 'ok'], 'red below 15 days, orange up to 30, green beyond');
 console.log('expiry tone tests passed');
+
+// ---- reputation in block lists: the marker, the readable answers and the capacity of the settings ----
+const rbl = (status, extra = {}) => ({ checked_at: '2026-11-27T12:00:00Z', status, listed: 0, zones: 5, ...extra });
+assert.deepEqual(dm.rblMarker(null), { mark: '·', status: 'Não verificado', text: 'não verificado', tone: 'muted', title: 'Reputação RBL: ainda não verificada' });
+assert.deepEqual([dm.rblMarker(rbl('clean')).mark, dm.rblMarker(rbl('clean')).text, dm.rblMarker(rbl('clean')).tone], ['✓', 'limpo', 'ok']);
+assert.deepEqual([dm.rblMarker(rbl('listed', { listed: 1 })).text, dm.rblMarker(rbl('listed', { listed: 3 })).text, dm.rblMarker(rbl('listed', { listed: 3 })).tone, dm.rblMarker(rbl('listed', { listed: 3 })).mark], ['1 lista', '3 listas', 'danger', '✗'], 'the count of lists in words, never only a colour');
+assert.match(dm.rblMarker(rbl('listed', { listed: 2 })).title, /2 de 5 listas/);
+assert.deepEqual([dm.rblMarker(rbl('inconclusive')).text, dm.rblMarker(rbl('inconclusive')).tone, dm.rblMarker(rbl('no_ip')).text], ['sem resposta', 'muted', 'sem IP'], 'an unsettled look-up is not shown as clean or as listed');
+assert.deepEqual([dm.fieldLabel('rbl_status'), dm.changeValue('rbl_status', 'clean'), dm.changeValue('rbl_status', 'listed')], ['Reputação RBL', 'Limpo', 'Listado']);
+assert.equal(dm.rblResultText({ state: 'listed', code: '127.0.0.2' }), 'Listado (127.0.0.2)');
+assert.equal(dm.rblResultText({ state: 'blocked', code: '127.255.255.254' }), 'A lista recusou a consulta');
+assert.equal(dm.rblResultText({ state: 'error', code: 'ETIMEOUT' }), 'sem resposta (tempo esgotado)'); assert.equal(dm.rblResultText({ state: 'error', code: 'WEIRD' }), 'Falha na consulta (WEIRD)');
+assert.deepEqual([{ batch_size: 5, interval_hours: 6, domains_per_day: 50 }, { batch_size: 5, interval_hours: 6, domains_per_day: 10 }, { batch_size: 100, interval_hours: 1, domains_per_day: 5000 }, { batch_size: 3, interval_hours: 24, domains_per_day: 30 }, { batch_size: '', interval_hours: 6, domains_per_day: 50 }].map(dm.rblDailyCapacity), [20, 10, 2400, 3, 0],
+  'the rounds of the day times the batch, never past the daily ceiling');
+console.log('block list helper tests passed');

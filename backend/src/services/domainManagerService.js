@@ -5,6 +5,7 @@ const sslProbe = require('./domainManagerSsl');
 const { createDnsClient, createBudget, normalizeServers } = require('./domainManagerDns');
 const { isModuleEnabled } = require('./modulesService');
 const { checkMailAuth, isValidSelector, MAX_SELECTORS, MAX_EXTRA_SELECTORS } = require('./domainManagerMailAuth');
+const { checkDomainRbl, CATALOG: RBL_CATALOG, ZONES: RBL_ZONES, DEFAULT_ZONES: RBL_DEFAULT_ZONES } = require('./domainManagerRbl');
 
 // Domain Manager core: the list of domains, the latest lookup result (RDAP + SSL) and the changes between lookups.
 class DomainError extends Error {
@@ -25,6 +26,9 @@ const MANUAL_COOLDOWN_MS = 30000;
 const PAGE_SIZES = new Set([20, 40, 100]);
 const TZ = 'America/Sao_Paulo';
 const MAIL_RETRY_MS = 6 * 60 * 60 * 1000;
+const RBL_HOURS = Object.freeze([1, 2, 3, 4, 6, 8, 12, 24]);
+const RBL_CLAIM_MS = 30 * 60 * 1000;
+const RBL_RETRY_MS = 6 * 60 * 60 * 1000;
 const DEFAULT_DKIM_SELECTORS = Object.freeze(['default', 'google', 'selector1', 'selector2', 'k1', 'k2', 's1', 's2', 'mail', 'dkim', 'mandrill', 'mte1', 'ctct1', 'smtp', 'sig1']);
 
 const normalizeName = (input) => {
@@ -63,6 +67,7 @@ const toRow = (row, nowMs = Date.now()) => {
       spf: { status: row.spf_status, all: row.spf_all || null }, dmarc: { status: row.dmarc_status, policy: row.dmarc_policy || null },
       dkim: { status: row.dkim_status, found: Number(row.dkim_found || 0) }
     } : null,
+    rbl: row.rbl_checked_at ? { checked_at: row.rbl_checked_at, status: row.rbl_status, listed: Number(row.rbl_listed_count || 0), zones: Number(row.rbl_zones_total || 0) } : null,
     snapshot: row.checked_at ? {
       checked_at: row.checked_at, lookup_status: row.lookup_status, error_code: row.error_code,
       registrar: row.registrar, expires_on: expiresOn, days_left: expiresOn ? daysBetween(today(nowMs), expiresOn) : null,
@@ -76,15 +81,17 @@ const SELECT_ROW = `SELECT d.id, d.name, d.source, d.active, d.last_checked_at, 
   s.expires_on, s.registered_on, s.rdap_statuses, s.nameservers, s.dnssec, s.ssl_state, s.ssl_not_after, s.ssl_issuer, s.ssl_protocol, s.ssl_error,
   a.enabled AS alerts_enabled, a.notify_admins AS alerts_admins, jsonb_array_length(COALESCE(a.emails, '[]'::jsonb)) AS alerts_emails,
   mc.checked_at AS mail_checked_at, mc.name_exists AS mail_name_exists, mc.spf_status, mc.dmarc_status, mc.dkim_status, mc.spf->>'all' AS spf_all,
-  mc.dmarc->>'policy' AS dmarc_policy, jsonb_array_length(COALESCE(mc.dkim->'found', '[]'::jsonb)) AS dkim_found
-  FROM dm_domains d LEFT JOIN dm_snapshots s ON s.domain_id = d.id LEFT JOIN dm_alert_settings a ON a.domain_id = d.id LEFT JOIN dm_mail_checks mc ON mc.domain_id = d.id`;
+  mc.dmarc->>'policy' AS dmarc_policy, jsonb_array_length(COALESCE(mc.dkim->'found', '[]'::jsonb)) AS dkim_found,
+  rc.checked_at AS rbl_checked_at, rc.status AS rbl_status, rc.listed_count AS rbl_listed_count, rc.zones_total AS rbl_zones_total
+  FROM dm_domains d LEFT JOIN dm_snapshots s ON s.domain_id = d.id LEFT JOIN dm_alert_settings a ON a.domain_id = d.id LEFT JOIN dm_mail_checks mc ON mc.domain_id = d.id LEFT JOIN dm_rbl_checks rc ON rc.domain_id = d.id`;
 
 // Hours between the automatic imports of the WHM domains.
 const SYNC_HOURS = Object.freeze([1, 2, 3, 4, 6, 8, 12, 24]);
 
-const createService = ({ whmSync = (actorId) => require('./spfblDomainsService').syncAll(actorId), queryable = db, rdap = createRdapClient(), ssl = sslProbe, now = Date.now, mailAuth = checkMailAuth, dnsFactory = (servers) => createDnsClient({ servers }) } = {}) => {
+const createService = ({ whmSync = (actorId) => require('./spfblDomainsService').syncAll(actorId), queryable = db, rdap = createRdapClient(), ssl = sslProbe, now = Date.now, mailAuth = checkMailAuth, rblCheck = checkDomainRbl, dnsFactory = (servers) => createDnsClient({ servers }) } = {}) => {
   const running = new Set();
   const mailRunning = new Set();
+  const rblRunning = new Set();
   const dnsClients = new Map();
   const dnsFor = (servers) => {
     const key = servers.join(',');
@@ -93,7 +100,8 @@ const createService = ({ whmSync = (actorId) => require('./spfblDomainsService')
   };
 
   const getSettings = async () => {
-    const row = (await queryable.query('SELECT check_interval_days, mail_check_enabled, mail_check_interval_days, dkim_selectors, dns_servers, dmarc_no_report_warning, ssl_check_enabled, domain_sync_enabled, domain_sync_interval_hours, domain_sync_last_at, domain_sync_last_status FROM dm_settings WHERE id = 1')).rows[0] || {};
+    const row = (await queryable.query('SELECT check_interval_days, mail_check_enabled, mail_check_interval_days, dkim_selectors, dns_servers, dmarc_no_report_warning, ssl_check_enabled, domain_sync_enabled, domain_sync_interval_hours, domain_sync_last_at, domain_sync_last_status, rbl_enabled, rbl_batch_size, rbl_interval_hours, rbl_domains_per_day, rbl_recheck_hours, rbl_zones, rbl_last_run_at FROM dm_settings WHERE id = 1')).rows[0] || {};
+    const usage = (await queryable.query('SELECT domains, queries FROM dm_rbl_usage WHERE day = $1', [today(now())])).rows[0] || { domains: 0, queries: 0 };
     return {
       check_interval_days: Number(row.check_interval_days || 7),
       mail_check_enabled: row.mail_check_enabled !== false,
@@ -106,7 +114,16 @@ const createService = ({ whmSync = (actorId) => require('./spfblDomainsService')
       domain_sync_interval_hours: SYNC_HOURS.includes(Number(row.domain_sync_interval_hours)) ? Number(row.domain_sync_interval_hours) : 6,
       domain_sync_last_at: row.domain_sync_last_at ? new Date(row.domain_sync_last_at).toISOString() : null,
       domain_sync_last_status: row.domain_sync_last_status || null,
-      default_dkim_selectors: [...DEFAULT_DKIM_SELECTORS]
+      default_dkim_selectors: [...DEFAULT_DKIM_SELECTORS],
+      // Reputation in block lists: off by default. The limits keep the number of questions to the lists under control.
+      rbl: {
+        enabled: row.rbl_enabled === true, batch_size: Number(row.rbl_batch_size || 5), interval_hours: RBL_HOURS.includes(Number(row.rbl_interval_hours)) ? Number(row.rbl_interval_hours) : 6,
+        domains_per_day: Number(row.rbl_domains_per_day || 50), recheck_hours: Number(row.rbl_recheck_hours || 24),
+        zones: Array.isArray(row.rbl_zones) ? row.rbl_zones.filter((zone) => RBL_ZONES.includes(zone)) : [...RBL_DEFAULT_ZONES],
+        last_run_at: row.rbl_last_run_at ? new Date(row.rbl_last_run_at).toISOString() : null,
+        today: { domains: Number(usage.domains), queries: Number(usage.queries) },
+        hours_options: [...RBL_HOURS], catalog: RBL_CATALOG.map((item) => ({ ...item }))
+      }
     };
   };
   const validDays = (value) => Number.isInteger(value) && value >= 1 && value <= 30;
@@ -114,6 +131,21 @@ const createService = ({ whmSync = (actorId) => require('./spfblDomainsService')
     if (!Array.isArray(input) || input.length > max) return null;
     const list = [...new Set(input.map((item) => (typeof item === 'string' ? item.trim().toLowerCase() : '')))];
     return list.length >= min && list.every(isValidSelector) ? list : null;
+  };
+  // The block-list options are optional in the input (a client that does not know them keeps what is stored); when sent they are validated whole.
+  const intIn = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
+  const normalizeRbl = (input, before) => {
+    if (input === undefined) return { ...before };
+    if (!input || typeof input !== 'object' || Array.isArray(input) || typeof input.enabled !== 'boolean') throw new DomainError('Dados da reputação em listas de bloqueio inválidos.', 'DM_RBL_INVALID', 422);
+    const pick = (key) => (input[key] === undefined ? before[key] : input[key]);
+    if (!intIn(pick('batch_size'), 1, 100)) throw new DomainError('Informe de 1 a 100 domínios por rodada.', 'DM_RBL_BATCH_INVALID', 422);
+    if (!RBL_HOURS.includes(pick('interval_hours'))) throw new DomainError('Escolha o intervalo entre as rodadas entre as opções da lista.', 'DM_RBL_INTERVAL_INVALID', 422);
+    if (!intIn(pick('domains_per_day'), 1, 5000)) throw new DomainError('Informe de 1 a 5000 domínios por dia.', 'DM_RBL_DAILY_INVALID', 422);
+    if (!intIn(pick('recheck_hours'), 1, 720)) throw new DomainError('Informe o intervalo mínimo entre duas verificações do mesmo domínio de 1 a 720 horas.', 'DM_RBL_RECHECK_INVALID', 422);
+    const zones = pick('zones');
+    if (!Array.isArray(zones) || zones.length > RBL_ZONES.length || zones.some((zone) => !RBL_ZONES.includes(zone)) || new Set(zones).size !== zones.length) throw new DomainError('Escolha as listas entre as opções oferecidas.', 'DM_RBL_ZONES_INVALID', 422);
+    if (input.enabled && zones.length === 0) throw new DomainError('Escolha ao menos uma lista para ligar a verificação.', 'DM_RBL_ZONES_INVALID', 422);
+    return { enabled: input.enabled, batch_size: pick('batch_size'), interval_hours: pick('interval_hours'), domains_per_day: pick('domains_per_day'), recheck_hours: pick('recheck_hours'), zones };
   };
   // A full replacement: the settings card always sends every field.
   const saveSettings = async (input) => {
@@ -130,14 +162,22 @@ const createService = ({ whmSync = (actorId) => require('./spfblDomainsService')
     }
     if (input.domain_sync_enabled !== undefined && typeof input.domain_sync_enabled !== 'boolean') throw new DomainError('Opção inválida nas configurações.', 'DM_OPTION_INVALID', 422);
     if (input.domain_sync_interval_hours !== undefined && !SYNC_HOURS.includes(input.domain_sync_interval_hours)) throw new DomainError('Escolha o intervalo da sincronização entre as opções da lista.', 'DM_SYNC_INTERVAL_INVALID', 422);
+    const rbl = normalizeRbl(input.rbl, before.rbl);
     const syncEnabled = input.domain_sync_enabled ?? before.domain_sync_enabled;
     const syncHours = input.domain_sync_interval_hours ?? before.domain_sync_interval_hours;
     const reportWarning = input.dmarc_no_report_warning ?? before.dmarc_no_report_warning;
     const sslCheck = input.ssl_check_enabled ?? before.ssl_check_enabled;
     await queryable.query(
       `UPDATE dm_settings SET check_interval_days = $1, mail_check_enabled = $2, mail_check_interval_days = $3, dkim_selectors = $4::text[], dns_servers = $5::text[],
-         dmarc_no_report_warning = $6, ssl_check_enabled = $7, domain_sync_enabled = $8, domain_sync_interval_hours = $9, updated_at = CURRENT_TIMESTAMP WHERE id = 1`,
-      [input.check_interval_days, input.mail_check_enabled, input.mail_check_interval_days, selectors, servers, reportWarning, sslCheck, syncEnabled, syncHours]);
+         dmarc_no_report_warning = $6, ssl_check_enabled = $7, domain_sync_enabled = $8, domain_sync_interval_hours = $9,
+         rbl_enabled = $10, rbl_batch_size = $11, rbl_interval_hours = $12, rbl_domains_per_day = $13, rbl_recheck_hours = $14, rbl_zones = $15::text[], updated_at = CURRENT_TIMESTAMP WHERE id = 1`,
+      [input.check_interval_days, input.mail_check_enabled, input.mail_check_interval_days, selectors, servers, reportWarning, sslCheck, syncEnabled, syncHours,
+        rbl.enabled, rbl.batch_size, rbl.interval_hours, rbl.domains_per_day, rbl.recheck_hours, rbl.zones]);
+    // Turning the look-up on (or changing the lists) starts a fresh round: the earlier verdicts were made with other rules.
+    if ((rbl.enabled && !before.rbl.enabled) || JSON.stringify([...rbl.zones].sort()) !== JSON.stringify([...before.rbl.zones].sort())) {
+      await queryable.query('UPDATE dm_domains SET next_rbl_check_at = CURRENT_TIMESTAMP WHERE active');
+      await queryable.query('UPDATE dm_settings SET rbl_last_run_at = NULL WHERE id = 1');
+    }
     // The stored verdicts were made under the old rule: bring every domain's e-mail check forward so the list agrees with the new option.
     if (reportWarning !== before.dmarc_no_report_warning) await queryable.query('UPDATE dm_domains SET next_mail_check_at = CURRENT_TIMESTAMP WHERE active');
     return getSettings();
@@ -237,7 +277,7 @@ const createService = ({ whmSync = (actorId) => require('./spfblDomainsService')
     const changes = (await queryable.query(
       'SELECT field, old_value, new_value, detected_at FROM dm_changes WHERE domain_id = $1 ORDER BY detected_at DESC LIMIT 50', [id])).rows;
     const mailRow = (await queryable.query('SELECT checked_at, name_exists, spf, dmarc, dkim FROM dm_mail_checks WHERE domain_id = $1', [id])).rows[0];
-    return { domain, changes, mail: mailRow ? { checked_at: mailRow.checked_at, name_exists: mailRow.name_exists, spf: mailRow.spf, dmarc: mailRow.dmarc, dkim: mailRow.dkim } : null };
+    return { domain, changes, rbl: await getRbl(id), mail: mailRow ? { checked_at: mailRow.checked_at, name_exists: mailRow.name_exists, spf: mailRow.spf, dmarc: mailRow.dmarc, dkim: mailRow.dkim } : null };
   };
 
   const SORTS = { name: 'd.name ASC', expiry: 's.expires_on ASC NULLS LAST, d.name ASC', checked: 's.checked_at DESC NULLS LAST, d.name ASC' };
@@ -394,10 +434,99 @@ const createService = ({ whmSync = (actorId) => require('./spfblDomainsService')
     }
   };
 
+  // ---------- reputation in block lists ----------
+  // The questions asked to the lists are limited three ways: domains per round, the interval between rounds, and a daily ceiling of domains. The ceiling is a
+  // counter in the database (one row per day, America/Sao_Paulo), reserved with a single statement BEFORE the look-ups, so two instances cannot both go over it.
+  const reserveRbl = async (wanted, perDay) => {
+    const day = today(now());
+    // The row of the day first, in its own statement: a row inserted by a CTE of the same statement is invisible to it.
+    await queryable.query('INSERT INTO dm_rbl_usage (day) VALUES ($1) ON CONFLICT (day) DO NOTHING', [day]);
+    return (await queryable.query(
+      `WITH old AS (SELECT domains FROM dm_rbl_usage WHERE day = $1 FOR UPDATE)
+       UPDATE dm_rbl_usage u SET domains = u.domains + LEAST($2::int, GREATEST($3::int - old.domains, 0)) FROM old WHERE u.day = $1
+       RETURNING u.domains - old.domains AS granted`, [day, wanted, perDay])).rows[0]?.granted ?? 0;
+  };
+  const refundRbl = async (count) => { if (count > 0) await queryable.query('UPDATE dm_rbl_usage SET domains = GREATEST(domains - $2, 0) WHERE day = $1', [today(now()), count]); };
+
+  // One round: due when the interval has passed since the last one (the turn is claimed in the database first), then up to `batch_size` domains, never past the
+  // daily ceiling, the ones checked longest ago first.
+  const claimRblBatch = async () => {
+    const { rbl } = await getSettings();
+    if (!rbl.enabled) return [];
+    const claimed = await queryable.query(
+      'UPDATE dm_settings SET rbl_last_run_at = $1 WHERE id = 1 AND rbl_enabled AND (rbl_last_run_at IS NULL OR rbl_last_run_at <= $2) RETURNING id',
+      [new Date(now()), new Date(now() - rbl.interval_hours * 3600000)]);
+    if (!claimed.rows[0]) return [];
+    const granted = await reserveRbl(rbl.batch_size, rbl.domains_per_day);
+    if (granted === 0) return [];
+    const ids = (await queryable.query(
+      `UPDATE dm_domains SET next_rbl_check_at = $2 WHERE id IN (
+         SELECT id FROM dm_domains WHERE active AND next_rbl_check_at <= $1 ORDER BY next_rbl_check_at LIMIT ${Number(granted)} FOR UPDATE SKIP LOCKED)
+       RETURNING id`, [new Date(now()), new Date(now() + RBL_CLAIM_MS)])).rows.map((row) => row.id);
+    await refundRbl(granted - ids.length); // fewer due domains than the reservation: give the rest back
+    return ids;
+  };
+
+  const rblChange = (previous, next) => (previous && previous.status !== next.status && previous.status !== 'inconclusive' && next.status !== 'inconclusive'
+    ? [{ field: 'rbl_status', old: previous.status, next: next.status }] : []);
+
+  // Looks one domain up. `manual` is the button: it takes one domain from the daily ceiling like a scheduled one does.
+  const checkRbl = async (id, { manual = false } = {}) => {
+    const domain = (await queryable.query('SELECT id, name FROM dm_domains WHERE id = $1', [id])).rows[0];
+    if (!domain) throw new DomainError('Domínio não encontrado.', 'DM_NOT_FOUND', 404);
+    const settings = await getSettings();
+    if (!settings.rbl.enabled) throw new DomainError('A verificação em listas de bloqueio está desligada nas configurações.', 'DM_RBL_OFF', 409);
+    if (rblRunning.has(id)) throw new DomainError('Este domínio já está sendo verificado.', 'DM_RBL_BUSY', 409);
+    if (manual && (await reserveRbl(1, settings.rbl.domains_per_day)) === 0) {
+      throw new DomainError(`O limite de ${settings.rbl.domains_per_day} domínios por dia já foi usado. Tente amanhã ou aumente o limite nas configurações.`, 'DM_RBL_DAILY_LIMIT', 409);
+    }
+    rblRunning.add(id);
+    try {
+      let outcome;
+      try {
+        outcome = await rblCheck(domain.name, { dns: dnsFor(settings.dns_servers), zones: settings.rbl.zones });
+      } catch (error) {
+        // Not even an answer to report: try again later, keep the last verdict.
+        await queryable.query('UPDATE dm_domains SET next_rbl_check_at = $2 WHERE id = $1', [id, new Date(now() + RBL_RETRY_MS)]);
+        throw error;
+      }
+      const previous = (await queryable.query('SELECT status FROM dm_rbl_checks WHERE domain_id = $1', [id])).rows[0];
+      await queryable.query(
+        `INSERT INTO dm_rbl_usage (day, queries) VALUES ($1, $2) ON CONFLICT (day) DO UPDATE SET queries = dm_rbl_usage.queries + EXCLUDED.queries`, [today(now()), outcome.queries]);
+      // A look-up that could not be settled (the lists refused, the resolver failed) must never replace a verdict the lists really gave: the last
+      // known one stays, with its date, and the domain is tried again sooner. With no earlier verdict it is stored as inconclusive, so the list says so.
+      if (outcome.status === 'inconclusive' && previous && previous.status !== 'inconclusive') {
+        await queryable.query('UPDATE dm_domains SET next_rbl_check_at = $2 WHERE id = $1', [id, new Date(now() + RBL_RETRY_MS)]);
+        return { status: 'inconclusive', listed: 0, kept: true };
+      }
+      await queryable.query(
+        `INSERT INTO dm_rbl_checks (domain_id, checked_at, status, listed_count, zones_total, queries, ips, results)
+         VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb)
+         ON CONFLICT (domain_id) DO UPDATE SET checked_at = EXCLUDED.checked_at, status = EXCLUDED.status, listed_count = EXCLUDED.listed_count, zones_total = EXCLUDED.zones_total,
+           queries = EXCLUDED.queries, ips = EXCLUDED.ips, results = EXCLUDED.results`,
+        [id, new Date(now()), outcome.status, outcome.listed_count, outcome.zones_total, outcome.queries, JSON.stringify(outcome.ips), JSON.stringify({ items: outcome.results, blocked_zones: outcome.blocked_zones, zones: outcome.zones, addresses_failed: outcome.addresses_failed })]);
+      for (const change of rblChange(previous, outcome)) await queryable.query('INSERT INTO dm_changes (domain_id, field, old_value, new_value) VALUES ($1,$2,$3,$4)', [id, change.field, change.old, change.next]);
+      // An inconclusive look-up comes back sooner than a settled one.
+      const delay = outcome.status === 'inconclusive' ? RBL_RETRY_MS : settings.rbl.recheck_hours * 3600000;
+      await queryable.query('UPDATE dm_domains SET next_rbl_check_at = $2 WHERE id = $1', [id, new Date(now() + delay)]);
+      return { status: outcome.status, listed: outcome.listed_count };
+    } finally {
+      rblRunning.delete(id);
+    }
+  };
+
+  const getRbl = async (id) => {
+    const row = (await queryable.query('SELECT checked_at, status, listed_count, zones_total, queries, ips, results FROM dm_rbl_checks WHERE domain_id = $1', [id])).rows[0];
+    if (!row) return null;
+    const stored = row.results && !Array.isArray(row.results) ? row.results : { items: Array.isArray(row.results) ? row.results : [] };
+    return { checked_at: row.checked_at, status: row.status, listed: Number(row.listed_count), zones: Number(row.zones_total), queries: Number(row.queries), ips: row.ips || [],
+      results: stored.items || [], blocked_zones: stored.blocked_zones || [], zones_checked: stored.zones || [], addresses_failed: stored.addresses_failed === true };
+  };
+
   // Names only, for the picker of the user dialog (Super Admin). Bounded: the grant itself is limited to 100 domains.
   const listNames = async () => (await queryable.query('SELECT id, name FROM dm_domains ORDER BY name LIMIT 5000')).rows;
 
-  return { listNames, getSettings, saveSettings, getMailSettings, saveMailSettings, claimMailBatch, checkMail, syncFromSpfbl, syncDomains, autoSyncDomains, addDomain, importDomains, removeDomain, getDomain, detail, list, checkDomain };
+  return { listNames, getSettings, saveSettings, getMailSettings, saveMailSettings, claimMailBatch, checkMail, claimRblBatch, checkRbl, syncFromSpfbl, syncDomains, autoSyncDomains, addDomain, importDomains, removeDomain, getDomain, detail, list, checkDomain };
 };
 
 let shared = null;

@@ -22,6 +22,7 @@ router.post('/domains/:id/check', controller.requireDomainAccess, domainManagerL
 router.use(requireSuperAdmin);
 
 router.post('/domains/sync', domainManagerSyncLimiter, controller.syncDomains);
+router.post('/domains/:id/rbl-check', domainManagerLookupLimiter, controller.rblCheck);
 router.post('/domains', controller.add);
 router.post('/domains/import', controller.importList);
 router.delete('/domains/:id', controller.remove);

@@ -74,3 +74,28 @@ Tabelas `dm_settings`, `dm_domains`, `dm_snapshots` (último resultado), `dm_cha
 
 ## Não verificado
 A consulta foi testada com respostas simuladas e verificada à mão contra respostas reais do RDAP, mas o ritmo aceito pelo Registro.br deve ser medido na rede onde o sistema roda.
+
+## Reputação em listas de bloqueio (RBL)
+
+Verifica se os servidores de e-mail de cada domínio estão em listas públicas de bloqueio (Spamhaus, SpamCop, Barracuda, DroneBL, PSBL, SPFBL, SpamRats e a lista de
+domínios do Spamhaus). **Desligada por padrão**; liga-se em *Configurações do Domain Manager → Reputação em listas de bloqueio* (migration
+`46_domain_manager_rbl.sql`). A consulta é feita pelo **DNS**, com o mesmo princípio do plugin [check_rbl](https://github.com/matteocorti/check_rbl) de Matteo Corti: o endereço
+IPv4 é invertido e consultado como `<ip invertido>.<zona da lista>`; uma resposta em `127.0.0.0/8` é "listado", um nome que não existe é "não listado". É uma implementação
+própria em Node desse protocolo público, **sem usar código do check_rbl** (ele é GPL-3 e o FullPassword é MIT; também evita instalar Perl na imagem). As listas de domínio
+(Spamhaus DBL) são consultadas como `<domínio>.<zona>`.
+
+- **Quem é verificado**: os servidores de e-mail (MX, até 5) de cada domínio ativo e seus endereços IPv4 públicos (até 6; um domínio sem MX usa o próprio domínio; endereços
+  privados e reservados nunca são consultados). Só as listas escolhidas na configuração são consultadas, e só as do catálogo.
+- **Resultado por domínio**: *Limpo*, *Listado* (com a lista, o endereço e o código), *Sem resposta* (nada pôde ser dito) ou *Sem endereço*. Uma lista que **recusa** a consulta
+  (o Spamhaus responde 127.255.255.252/254/255 a resolvedores públicos e a uso excessivo) **não** é "listado" nem "limpo": aparece como "recusou a consulta". Um resultado
+  que não pôde ser decidido **nunca substitui** um veredito que as listas deram: o último continua, com a data, e o domínio é tentado de novo em 6 horas.
+- **Coluna RBL** na lista (marcador com símbolo e palavras), seção no detalhe do domínio (endereços verificados e respostas das listas) e uma linha em *Mudanças detectadas*
+  quando o veredito passa de limpo a listado ou o contrário. Super Admin vê o botão *Verificar agora* no detalhe.
+- **Limites para não estourar o limite de consultas das listas** (todos nas configurações): *domínios por rodada* (1 a 100; os verificados há mais tempo primeiro),
+  *intervalo entre as rodadas* (1, 2, 3, 4, 6, 8, 12 ou 24 horas), *máximo de domínios por dia* (1 a 5000, contador no banco por dia de Brasília, reservado antes das
+  consultas, então duas instâncias não o ultrapassam) e *intervalo mínimo entre duas verificações do mesmo domínio* (1 a 720 horas). A tela mostra quantos domínios passam por dia
+  com os valores escolhidos e o uso de hoje (domínios e consultas). A verificação manual também gasta um domínio do teto diário (HTTP 409 ao esgotar).
+  Cada domínio usa até cerca de 60 consultas DNS (limite interno de 400 por verificação).
+- **Resolvedor DNS**: o Spamhaus e outras listas **bloqueiam resolvedores públicos** (Google, Cloudflare) e resolvedores abertos. Use o DNS do próprio servidor ou um resolvedor local
+  na seção *Servidores DNS* das configurações (as mesmas que as verificações de SPF/DKIM/DMARC usam). O Barracuda exige cadastrar gratuitamente o IP do resolvedor no site deles.
+  Um container Unbound dentro do compose continua como item à parte do roteiro.

@@ -64,7 +64,16 @@ const check = handle(async (req, res, service) => {
   const domain = await service.checkDomain(inScope(req, requireId(req)), { manual: true });
   await audit(req, 'domain_manager_domain_checked', { domain: domain.name, result: domain.snapshot?.lookup_status });
   const fresh = await service.detail(domain.id);
-  return res.status(200).json({ domain: req.dmScope ? publicRow(domain) : domain, changes: fresh.changes, mail: fresh.mail });
+  return res.status(200).json({ domain: req.dmScope ? publicRow(domain) : domain, changes: fresh.changes, mail: fresh.mail, rbl: fresh.rbl });
+});
+// A manual look-up in the block lists (Super Admin): it takes one domain from the daily ceiling, like a scheduled one.
+const rblCheck = handle(async (req, res, service) => {
+  const id = requireId(req);
+  const { domain } = await service.detail(id);
+  const result = await service.checkRbl(id, { manual: true });
+  await audit(req, 'domain_manager_rbl_checked', { domain: domain.name, result: result.status });
+  const fresh = await service.detail(id);
+  return res.status(200).json({ domain: fresh.domain, changes: fresh.changes, rbl: fresh.rbl, mail: fresh.mail });
 });
 const getMailSettings = handle(async (req, res, service) => res.status(200).json(await service.getMailSettings(requireId(req))));
 const saveMailSettings = handle(async (req, res, service) => {
@@ -146,4 +155,4 @@ const requireDomainAccess = async (req, res, next) => {
 };
 
 module.exports = {
-  syncDomains, getMailSettings, saveMailSettings, requireDomainAccess, listAccess, listAccessDomains, saveAccess, revokeAccess, getAlerts, saveAlerts, list, detail, add, importList, remove, check, getSettings, saveSettings };
+  syncDomains, getMailSettings, saveMailSettings, requireDomainAccess, rblCheck, listAccess, listAccessDomains, saveAccess, revokeAccess, getAlerts, saveAlerts, list, detail, add, importList, remove, check, getSettings, saveSettings };

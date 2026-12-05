@@ -46,7 +46,15 @@ const MAIL_FULL = {
 const MAIL_SUMMARY = { checked_at: '2026-11-26T15:00:00Z', name_exists: true, spf: { status: 'ok', all: '-all' }, dmarc: { status: 'warning', policy: 'none' }, dkim: { status: 'not_found', found: 0 } };
 const MAIL_BAD = { checked_at: '2026-11-26T15:00:00Z', name_exists: true, spf: { status: 'fail', all: '+all' }, dmarc: { status: 'absent', policy: null }, dkim: { status: 'ok', found: 2 } };
 const DEFAULT_SELECTORS = ['default', 'google', 'selector1', 'selector2', 'k1'];
+const RBL_CATALOG = [
+  { zone: 'zen.spamhaus.org', name: 'Spamhaus ZEN (SBL, XBL e PBL)', kind: 'ip', default: true, note: 'Recusa resolvedores públicos (Google, Cloudflare...): use um resolvedor próprio.' },
+  { zone: 'bl.spamcop.net', name: 'SpamCop', kind: 'ip', default: true }, { zone: 'dbl.spamhaus.org', name: 'Spamhaus DBL (domínios)', kind: 'domain', default: true }
+];
+const RBL_LISTED = { checked_at: '2026-11-27T12:00:00Z', status: 'listed', listed: 1, zones: 3, queries: 9, ips: [{ ip: '203.0.113.7', host: 'mx.exemplo.com.br' }],
+  results: [{ zone: 'zen.spamhaus.org', kind: 'ip', ip: '203.0.113.7', state: 'listed', code: '127.0.0.2' }, { zone: 'bl.spamcop.net', kind: 'ip', ip: '203.0.113.7', state: 'blocked', code: '127.255.255.254' }], blocked_zones: ['bl.spamcop.net'], zones_checked: ['zen.spamhaus.org', 'bl.spamcop.net', 'dbl.spamhaus.org'], addresses_failed: false };
+const RBL_DETAIL = {};
 const state = {
+  rblOn: false, rblBody: null, rblChecks: 0,
   calls: [], syncOn: true, syncHours: 6, syncResult: null, sslOn: true, reportWarn: true, interval: 7, mailOn: true, mailDays: 7, selectors: [...DEFAULT_SELECTORS], servers: [], domainMail: {}, failMailSave: false, rateLimited: false, alerts: {}, role: 'super_admin', userIds: [],
   domains: [
     { id: uid(1), name: 'exemplo.com.br', source: 'manual', active: true, snapshot: snap(), mail: MAIL_SUMMARY },
@@ -81,7 +89,7 @@ try {
       const all = state.domains.filter((d) => d.name.includes(term) && (state.role === 'super_admin' || state.userIds.includes(d.id)));
       const withAlerts = (d) => { const a = state.alerts[d.id]; return { ...d, alerts: a ? { enabled: a.enabled, notify_admins: a.notify_admins, emails: a.emails.length } : { enabled: false, notify_admins: false, emails: 0 } }; };
       if (state.role === 'user') return json({ domains: all.slice((pageNo - 1) * size, pageNo * size).map((d) => ({ ...d })), total: all.length, page: pageNo, size, role: 'user' });
-      return json({ domains: all.slice((pageNo - 1) * size, pageNo * size).map(withAlerts), total: all.length, page: pageNo, size, role: 'super_admin', settings: { domain_sync_enabled: state.syncOn, domain_sync_interval_hours: state.syncHours, domain_sync_last_at: '2026-11-26T15:00:00Z', domain_sync_last_status: 'ok', ssl_check_enabled: state.sslOn, dmarc_no_report_warning: state.reportWarn, check_interval_days: state.interval, mail_check_enabled: state.mailOn, mail_check_interval_days: state.mailDays, dkim_selectors: state.selectors, dns_servers: state.servers, default_dkim_selectors: DEFAULT_SELECTORS } });
+      return json({ domains: all.slice((pageNo - 1) * size, pageNo * size).map(withAlerts), total: all.length, page: pageNo, size, role: 'super_admin', settings: { domain_sync_enabled: state.syncOn, domain_sync_interval_hours: state.syncHours, domain_sync_last_at: '2026-11-26T15:00:00Z', domain_sync_last_status: 'ok', ssl_check_enabled: state.sslOn, dmarc_no_report_warning: state.reportWarn, check_interval_days: state.interval, mail_check_enabled: state.mailOn, mail_check_interval_days: state.mailDays, dkim_selectors: state.selectors, dns_servers: state.servers, default_dkim_selectors: DEFAULT_SELECTORS, rbl: { enabled: state.rblOn, batch_size: 5, interval_hours: 6, domains_per_day: 50, recheck_hours: 24, zones: ['zen.spamhaus.org', 'bl.spamcop.net'], last_run_at: null, today: { domains: 2, queries: 28 }, hours_options: [1, 2, 3, 4, 6, 8, 12, 24], catalog: RBL_CATALOG } } });
     }
     if (api === '/domain-manager/domains' && method === 'POST') {
       const domain = { id: uid(500), name: body.name, source: 'manual', active: true, snapshot: null };
@@ -94,16 +102,22 @@ try {
       if (method === 'PUT') { state.alerts[id] = { enabled: body.enabled, notify_admins: body.notify_admins, emails: body.emails }; return json(state.alerts[id]); }
       return json(state.alerts[id] || { enabled: false, notify_admins: false, emails: [] });
     }
+    if (/^\/domain-manager\/domains\/[^/]+\/rbl-check$/.test(api)) {
+      if (state.rblFail) return json({ code: 'DM_RBL_DAILY_LIMIT', error: 'O limite de 50 domínios por dia já foi usado. Tente amanhã ou aumente o limite nas configurações.' }, 409);
+      const id = api.split('/')[3]; const domain = state.domains.find((d) => d.id === id); state.rblChecks += 1;
+      RBL_DETAIL[id] = RBL_LISTED; domain.rbl = { checked_at: RBL_LISTED.checked_at, status: 'listed', listed: 1, zones: 3 };
+      return json({ domain, changes: [{ field: 'rbl_status', old_value: 'clean', new_value: 'listed', detected_at: '2026-11-27T12:00:00Z' }], rbl: RBL_LISTED, mail: null });
+    }
     if (/^\/domain-manager\/domains\/[^/]+\/check$/.test(api)) {
       if (state.rateLimited) return json({ code: 'DM_COOLDOWN', error: 'Este domínio foi consultado agora há pouco. Aguarde alguns segundos.' }, 429);
       const id = api.split('/')[3]; const domain = state.domains.find((d) => d.id === id);
       domain.snapshot = snap({ expires_on: '2026-12-09', days_left: 13 });
-      return json({ domain, changes: [{ field: 'expires_on', old_value: '2026-12-01', new_value: '2026-12-09', detected_at: '2026-11-26T15:00:00Z' }, { field: 'dmarc_policy', old_value: 'reject', new_value: 'none', detected_at: '2026-11-25T15:00:00Z' }], mail: domain.mail ? MAIL_FULL : null });
+      return json({ domain, changes: [{ field: 'expires_on', old_value: '2026-12-01', new_value: '2026-12-09', detected_at: '2026-11-26T15:00:00Z' }, { field: 'dmarc_policy', old_value: 'reject', new_value: 'none', detected_at: '2026-11-25T15:00:00Z' }], mail: domain.mail ? MAIL_FULL : null, rbl: null });
     }
     if (/^\/domain-manager\/domains\/[^/]+$/.test(api) && method === 'DELETE') { const id = api.split('/')[3]; state.domains = state.domains.filter((d) => d.id !== id); return json({ ok: true }); }
-    if (/^\/domain-manager\/domains\/[^/]+$/.test(api)) { const domain = state.domains.find((d) => d.id === api.split('/')[3]); return json({ domain, changes: domain.mail ? [{ field: 'dmarc_policy', old_value: 'reject', new_value: 'none', detected_at: '2026-11-25T15:00:00Z' }] : [], mail: domain.mail ? MAIL_FULL : null }); }
+    if (/^\/domain-manager\/domains\/[^/]+$/.test(api)) { const domain = state.domains.find((d) => d.id === api.split('/')[3]); return json({ domain, changes: domain.mail ? [{ field: 'dmarc_policy', old_value: 'reject', new_value: 'none', detected_at: '2026-11-25T15:00:00Z' }] : [], mail: domain.mail ? MAIL_FULL : null, rbl: RBL_DETAIL[domain.id] || null }); }
     if (api === '/domain-manager/settings' && method === 'PUT') {
-      state.syncOn = body.domain_sync_enabled; state.syncHours = body.domain_sync_interval_hours; state.sslOn = body.ssl_check_enabled; state.reportWarn = body.dmarc_no_report_warning; state.interval = body.check_interval_days; state.mailOn = body.mail_check_enabled; state.mailDays = body.mail_check_interval_days; state.selectors = body.dkim_selectors; state.servers = body.dns_servers;
+      state.rblBody = body.rbl; state.rblOn = body.rbl?.enabled === true; state.syncOn = body.domain_sync_enabled; state.syncHours = body.domain_sync_interval_hours; state.sslOn = body.ssl_check_enabled; state.reportWarn = body.dmarc_no_report_warning; state.interval = body.check_interval_days; state.mailOn = body.mail_check_enabled; state.mailDays = body.mail_check_interval_days; state.selectors = body.dkim_selectors; state.servers = body.dns_servers;
       return json({ check_interval_days: state.interval });
     }
     if (/^\/domain-manager\/domains\/[^/]+\/mail-settings$/.test(api)) {
@@ -409,6 +423,55 @@ try {
   await page.getByRole('button', { name: 'Sincronizar domínios' }).click();
   assert.match(await page.getByRole('status').filter({ hasText: 'Sincronização concluída' }).innerText(), /1 servidor consultado, nenhum domínio novo na lista\.$/);
   state.domains[2].mail = undefined;
+
+  // Reputation in block lists: off by default (no column), configured in the settings card, then a column in the list and a section in the details.
+  assert.equal(await page.locator('[data-rbl-cell]').count(), 0, 'off by default: no RBL column');
+  await page.getByRole('button', { name: 'Configurações do Domain Manager' }).click();
+  const rblDialog = page.getByRole('dialog', { name: 'Configurações do Domain Manager' }); await rblDialog.waitFor();
+  const rblSwitch = rblDialog.getByRole('switch', { name: /Verificar a reputação dos domínios em listas de bloqueio/ });
+  assert.equal(await rblSwitch.getAttribute('aria-checked'), 'false');
+  assert.equal(await rblDialog.getByLabel('Domínios por rodada').count(), 0, 'the limits hide while it is off');
+  await rblSwitch.click();
+  assert.deepEqual([await rblDialog.getByLabel('Domínios por rodada').inputValue(), await rblDialog.getByLabel('Intervalo entre as rodadas (horas)').inputValue(), await rblDialog.getByLabel('Máximo de domínios por dia').inputValue(), await rblDialog.getByLabel('Intervalo mínimo entre verificações do mesmo domínio (horas)').inputValue()], ['5', '6', '50', '24']);
+  assert.match(await rblDialog.innerText(), /passam até 20 domínios por dia\. Hoje: 2 domínios e 28 consultas às listas\./, 'the capacity follows the batch and the interval, never past the daily ceiling');
+  await rblDialog.getByLabel('Máximo de domínios por dia').fill('10');
+  assert.match(await rblDialog.innerText(), /passam até 10 domínios por dia/);
+  const zoneBoxes = rblDialog.getByRole('list', { name: 'Listas consultadas' }).getByRole('checkbox');
+  assert.equal(await zoneBoxes.count(), 3); assert.deepEqual(await zoneBoxes.evaluateAll((items) => items.map((item) => item.checked)), [true, true, false]);
+  assert.match(await rblDialog.innerText(), /Recusa resolvedores públicos \(Google, Cloudflare\.\.\.\): use um resolvedor próprio\./);
+  await rblDialog.getByLabel('Domínios por rodada').fill('0'); await rblDialog.getByRole('button', { name: 'Salvar' }).click();
+  await rblDialog.getByRole('alert').filter({ hasText: 'Informe de 1 a 100 domínios por rodada' }).waitFor();
+  await rblDialog.getByLabel('Domínios por rodada').fill('3');
+  await zoneBoxes.nth(0).uncheck(); await zoneBoxes.nth(1).uncheck(); await rblDialog.getByRole('button', { name: 'Salvar' }).click();
+  await rblDialog.getByRole('alert').filter({ hasText: 'Escolha ao menos uma lista de bloqueio.' }).waitFor();
+  await zoneBoxes.nth(0).check(); await zoneBoxes.nth(2).check();
+  await rblDialog.getByLabel('Intervalo entre as rodadas (horas)').selectOption('4'); await rblDialog.getByLabel('Máximo de domínios por dia').fill('30'); await rblDialog.getByLabel('Intervalo mínimo entre verificações do mesmo domínio (horas)').fill('12');
+  await rblDialog.getByRole('button', { name: 'Salvar' }).click(); await rblDialog.waitFor({ state: 'detached' });
+  assert.deepEqual(state.rblBody, { enabled: true, batch_size: 3, interval_hours: 4, domains_per_day: 30, recheck_hours: 12, zones: ['zen.spamhaus.org', 'dbl.spamhaus.org'] }, 'the whole block-list setting is saved in one piece');
+  await page.locator('[data-rbl-cell]').first().waitFor();
+  assert.match(await page.locator('[data-rbl-cell]').first().innerText(), /não verificado/, 'on: the column shows, and a domain not looked up says so');
+  // a domain with a verdict: the marker, then the details with the addresses and the answers of the lists
+  const rblDomain = state.domains[0];
+  rblDomain.rbl = { checked_at: '2026-11-27T12:00:00Z', status: 'listed', listed: 2, zones: 3 }; RBL_DETAIL[rblDomain.id] = RBL_LISTED;
+  await page.goto(`${origin}/__dm_fixture`);
+  const rblRow = page.locator('[data-domain-row]').filter({ hasText: rblDomain.name }).first();
+  assert.match(await rblRow.locator('[data-rbl-cell]').innerText(), /✗[\s\S]*2 listas/); assert.match(await rblRow.locator('[data-rbl-cell]').getAttribute('class'), /text-red-800/);
+  await page.getByRole('button', { name: rblDomain.name, exact: true }).click();
+  const rblDetail = page.getByRole('dialog', { name: rblDomain.name }); await rblDetail.waitFor();
+  const rblSection = rblDetail.locator('[data-rbl-section]'); await rblSection.waitFor();
+  const rblText = await rblSection.innerText();
+  assert.match(rblText, /Listado em 1 de 3 listas/); assert.match(rblText, /Endereços verificados: 203\.0\.113\.7 \(mx\.exemplo\.com\.br\)/);
+  assert.match(rblText, /zen\.spamhaus\.org · 203\.0\.113\.7[\s\S]*Listado \(127\.0\.0\.2\)/); assert.match(rblText, /A lista recusou a consulta/);
+  assert.match(rblText, /Estas listas recusaram a consulta: bl\.spamcop\.net/);
+  await rblSection.getByRole('button', { name: 'Verificar agora' }).click();
+  await rblDetail.getByText('Reputação RBL', { exact: false }).first().waitFor();
+  assert.equal(state.rblChecks, 1); assert.match(await rblDetail.innerText(), /Reputação RBL[\s\S]*Limpo → Listado/, 'the change is in the history of the domain');
+  state.rblFail = true; await rblSection.getByRole('button', { name: 'Verificar agora' }).click();
+  await rblSection.getByRole('alert').filter({ hasText: 'O limite de 50 domínios por dia' }).waitFor();
+  state.rblFail = false; await page.keyboard.press('Escape');
+  delete rblDomain.rbl; delete RBL_DETAIL[rblDomain.id]; state.rblOn = false;
+  await page.goto(`${origin}/__dm_fixture`);
+  assert.equal(await page.locator('[data-rbl-cell]').count(), 0, 'off again: the column is gone');
 
   // The settings card: wide, one setting per line, the periodic sync is a switch plus an interval.
   await page.getByRole('button', { name: 'Configurações do Domain Manager' }).click();

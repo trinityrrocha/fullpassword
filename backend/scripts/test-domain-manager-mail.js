@@ -16,6 +16,7 @@ const { ensureSecuritySchema } = require('../src/config/securitySchema');
 const { BACKUP_TABLES, OPTIONAL_BACKUP_TABLES } = require('../src/config/backupTables');
 const { createDnsClient, createBudget, normalizeServers, QueryBudgetError } = require('../src/services/domainManagerDns');
 const mail = require('../src/services/domainManagerMailAuth');
+const rblModule = require('../src/services/domainManagerRbl');
 const dm = require('../src/services/domainManagerService');
 const scheduler = require('../src/services/domainManagerScheduler');
 
@@ -251,7 +252,7 @@ async function run_() {
     dnsFactory: (servers) => { sets.push(servers); return { txt: async (n, b) => { b?.spend(); return zones.get(`TXT ${n}`) || ABSENT; }, a: async () => ABSENT, aaaa: async () => ABSENT, mx: async () => ABSENT }; }
   });
 
-  assert.deepEqual(await service.getSettings(), { check_interval_days: 7, mail_check_enabled: true, mail_check_interval_days: 7, dkim_selectors: [...dm.DEFAULT_DKIM_SELECTORS], dns_servers: [], dmarc_no_report_warning: true, ssl_check_enabled: true, domain_sync_enabled: true, domain_sync_interval_hours: 6, domain_sync_last_at: null, domain_sync_last_status: null, default_dkim_selectors: [...dm.DEFAULT_DKIM_SELECTORS] });
+  assert.deepEqual(await service.getSettings(), { check_interval_days: 7, mail_check_enabled: true, mail_check_interval_days: 7, dkim_selectors: [...dm.DEFAULT_DKIM_SELECTORS], dns_servers: [], dmarc_no_report_warning: true, ssl_check_enabled: true, domain_sync_enabled: true, domain_sync_interval_hours: 6, domain_sync_last_at: null, domain_sync_last_status: null, default_dkim_selectors: [...dm.DEFAULT_DKIM_SELECTORS], rbl: { enabled: false, batch_size: 5, interval_hours: 6, domains_per_day: 50, recheck_hours: 24, zones: [...rblModule.DEFAULT_ZONES], last_run_at: null, today: { domains: 0, queries: 0 }, hours_options: [1, 2, 3, 4, 6, 8, 12, 24], catalog: rblModule.CATALOG.map((item) => ({ ...item })) } });
   const full = { check_interval_days: 3, mail_check_enabled: true, mail_check_interval_days: 5, dkim_selectors: ['Default', 'mykey', 'default'], dns_servers: ['10.0.0.9'] };
   const saved = await service.saveSettings(full);
   assert.deepEqual([saved.check_interval_days, saved.mail_check_interval_days, saved.dkim_selectors, saved.dns_servers], [3, 5, ['default', 'mykey'], ['10.0.0.9']], 'selectors are lower-cased and de-duplicated');
@@ -457,7 +458,7 @@ async function run_() {
   await modules.setModuleEnabled('domain_manager', true, adminId);
   const calls = [];
   const stub = {
-    syncFromSpfbl: async () => 0, claimMailBatch: async () => ['m1', 'm2', 'm3'],
+    syncFromSpfbl: async () => 0, claimMailBatch: async () => ['m1', 'm2', 'm3'], claimRblBatch: async () => [],
     checkMail: async (mid) => { calls.push(mid); if (mid === 'm2') throw new Error('x'); return { changes: 0 }; },
     checkDomain: async () => ({ snapshot: { error_code: 'RATE_LIMITED' } })
   };
