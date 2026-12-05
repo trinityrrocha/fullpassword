@@ -13,6 +13,8 @@ export const PERIOD_OPTIONS = Object.freeze([['24h', 'Últimas 24 horas', 1], ['
 // Only the periods the stored history covers (the retention chosen in the settings), plus the one already selected.
 export const periodOptions = (retentionDays, selected) => PERIOD_OPTIONS.filter(([value, , days]) => days <= (Number(retentionDays) || 30) || value === selected);
 export const RESULT_OPTIONS = Object.freeze([['all', 'Todos'], ['sent', 'Enviados'], ['deferred', 'Adiados'], ['failed', 'Falhas'], ['progress', 'Em andamento']]);
+// Mail that arrived (read from the cPanel records of a server without a spam service).
+export const RECEIVED_RESULT_OPTIONS = Object.freeze([['all', 'Todos'], ['sent', 'Recebidos'], ['deferred', 'Adiados'], ['refused', 'Recusados']]);
 export const SEARCH_BY_OPTIONS = Object.freeze([['any', 'Remetente ou destinatário'], ['sender', 'Remetente'], ['recipient', 'Destinatário']]);
 export const DEFAULT_SENT_FILTERS = Object.freeze({ period: '24h', status: 'all', by: 'any', q: '' });
 

@@ -45,7 +45,7 @@ export default function SpfblServersPanel({ servers, loadError, onReload }) {
       <header className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 px-4 py-3">
         <div>
           <h2 id={`${id}-title`} className="flex items-center text-base font-semibold text-slate-900"><Server className="mr-2 h-5 w-5 text-indigo-500" aria-hidden="true" />Servidores</h2>
-          <p className="mt-1 text-sm text-slate-600">Cada servidor lista os domínios ativos (somente leitura) e tem a sua própria conexão Matrix SPFBL. Cadastre quantos precisar.</p>
+          <p className="mt-1 text-sm text-slate-600">Cada servidor lista os domínios e os e-mails enviados e recebidos (somente leitura) e pode ter o seu próprio serviço de SPAM (hoje, o SPFBL). Cadastre quantos precisar.</p>
         </div>
         <div className="flex flex-wrap gap-2">
           {servers.length > 1 && <button type="button" disabled={busy !== ''} onClick={syncAll} className={secondaryButton}>{busy === 'sync-all' ? 'Sincronizando...' : 'Sincronizar todos os servidores'}</button>}
@@ -55,14 +55,14 @@ export default function SpfblServersPanel({ servers, loadError, onReload }) {
       <div className="space-y-3 p-4">
         {loadError && <p role="alert" className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">{loadError}</p>}
         {servers.length === 0 ? (
-          <p className="text-sm text-slate-600">Nenhum servidor cadastrado. Adicione o primeiro servidor com o token e, se quiser coletar o histórico, a conta Matrix.</p>
+          <p className="text-sm text-slate-600">Nenhum servidor cadastrado. Adicione o primeiro servidor com o token e, se quiser o serviço de SPAM, ative-o e informe a conta do provedor.</p>
         ) : (
           <ul className="divide-y divide-slate-200 rounded-md border border-slate-200" aria-label="Servidores cadastrados">
             {view.items.map((server) => (
               <li key={server.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
                 <div className="min-w-0">
                   <p className="break-all text-sm font-semibold text-slate-900">{server.name}</p>
-                  <p className="break-all text-xs text-slate-600">{kindLabel(server.kind)} · {server.whm_user}@{server.host} · {server.domains_total} {server.domains_total === 1 ? 'domínio' : 'domínios'} · {server.matrix_configured ? `Matrix: ${server.matrix_user}` : 'sem conexão Matrix'}</p>
+                  <p className="break-all text-xs text-slate-600">{kindLabel(server.kind)} · {server.whm_user}@{server.host} · {server.domains_total} {server.domains_total === 1 ? 'domínio' : 'domínios'} · {server.spam_enabled ? `serviço de SPAM: ${server.spam_provider === 'spfbl' ? 'SPFBL' : server.spam_provider}${server.matrix_user ? ` (${server.matrix_user})` : ''}` : 'sem serviço de SPAM (recebidos pelo cPanel)'}</p>
                   <p className="text-xs text-slate-600">{describeSync(server.sync_at, server.sync_status)}</p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">

@@ -15,7 +15,7 @@ const BACKFILL_DAYS = 10;
 const MAX_PER_KIND = 5000;
 const ALL = 'all';
 const PERIODS = Object.freeze({ '24h': 24 * 3600, '3d': 3 * 86400, '7d': 7 * 86400, '30d': 30 * 86400, '60d': 60 * 86400, '90d': 90 * 86400 });
-const STATUS_FILTERS = Object.freeze({ all: null, sent: ['success'], deferred: ['defer'], failed: ['failure'], progress: ['inprogress'] });
+const STATUS_FILTERS = Object.freeze({ all: null, sent: ['success'], deferred: ['defer'], failed: ['failure'], progress: ['inprogress'], refused: ['rejected', 'failure'] });
 const PAGE_SIZES = Object.freeze([20, 40, 100]);
 const MAX_QUERY = 100;
 const MAX_FIELD = 600;
@@ -24,7 +24,10 @@ class SentError extends Error {
   constructor(message, code, statusCode = 422) { super(message); this.name = 'SentError'; this.code = code; this.statusCode = statusCode; }
 }
 
-const EVENT_LABELS = Object.freeze({ success: 'Entrega', defer: 'Tentativa adiada', failure: 'Falha na entrega', inprogress: 'Em andamento' });
+const EVENT_LABELS = Object.freeze({ success: 'Entrega', defer: 'Tentativa adiada', failure: 'Falha na entrega', inprogress: 'Em andamento', rejected: 'Recusado na chegada' });
+// The same log lines seen from the receiving side (mail that arrived at the server).
+const IN_EVENT_LABELS = Object.freeze({ success: 'Recebido', defer: 'Adiado na chegada', failure: 'Falha na chegada', inprogress: 'Recebendo', rejected: 'Recusado na chegada' });
+const eventLabel = (type, direction) => (direction === 'in' ? IN_EVENT_LABELS : EVENT_LABELS)[type];
 
 // A server's answer in words a person understands. Heuristic: the texts come from the receiving mail server and vary; the full text is always
 // available in the details. The order matters (the first rule that matches wins).
@@ -42,9 +45,31 @@ const RULES = Object.freeze([
 ]);
 // Causes whose label already says what happened, so a deferral keeps it as it is ("Adiado:" is added to the others).
 const NO_DEFER_PREFIX = new Set(['greylisted', 'mailbox_full', 'unreachable', 'typo']);
+// Arrivals: why the server did not take a message (heuristic, from the texts the Exim logs hold; not validated with real samples).
+const IN_RULES = Object.freeze([
+  ['rbl', 'IP em lista de bloqueio', /rbl|dnsbl|blocklist|blacklist|block list|spamhaus|barracuda|sorbs|spamcop|\bzen\.|listed (at|in|by)|reputation|\bbl\./i],
+  ['spf', 'falha de SPF, DKIM ou DMARC', /\bspf\b|sender policy|dmarc|dkim|\b5\.7\.2[3-9]\b/i],
+  ['unknown_user', 'destinatário inexistente', /unknown user|no such user|no such recipient|user unknown|unrouteable|does not exist|not exist|invalid recipient|recipient (address )?rejected|\b5\.1\.1\b|mailbox (unavailable|not found)|account (is )?(disabled|inactive)/i],
+  ['relay', 'relay não permitido', /relay|not permitted|authentication required|sender verify|sender address rejected/i],
+  ['spam', 'conteúdo suspeito', /spam|junk|virus|malware|infected|content|bad (header|message)/i],
+  ['greylist', 'greylist (tentará de novo)', /greylist|graylist|try again later|temporarily/i],
+  ['ratelimit', 'limite de conexões', /too many|rate ?limit|connection[^.]{0,40}exceeded|limit/i]
+]);
+const classifyInbound = (type, message) => {
+  if (type === 'success') return { key: 'received', label: 'Recebido', tone: 'ok', code: null };
+  if (type === 'inprogress') return { key: 'progress', label: 'Recebendo', tone: 'info', code: null };
+  const text = String(message || '');
+  const smtp = SMTP_CODE.exec(text);
+  const code = smtp ? (smtp[2] ? `${smtp[1]} ${smtp[2]}` : smtp[1]) : null;
+  const deferred = type === 'defer';
+  const prefix = deferred ? 'Adiado' : 'Recusado';
+  for (const [key, label, pattern] of IN_RULES) if (pattern.test(text)) return { key, label: `${prefix}: ${label}`, tone: deferred ? 'warning' : 'danger', code };
+  return { key: deferred ? 'deferred_in' : 'refused', label: deferred ? 'Adiado na chegada' : (code ? `Recusado na chegada (${code})` : 'Recusado na chegada'), tone: deferred ? 'warning' : 'danger', code };
+};
 const SMTP_CODE = /\b([45]\d\d)(?:[ -]([245]\.\d{1,3}\.\d{1,3}))?\b/;
 
-const classifyResult = (type, message) => {
+const classifyResult = (type, message, direction = 'out') => {
+  if (direction === 'in') return classifyInbound(type, message);
   if (type === 'success') return { key: 'sent', label: 'Enviado', tone: 'ok', code: null };
   if (type === 'inprogress') return { key: 'progress', label: 'Em andamento', tone: 'info', code: null };
   const text = String(message || '');
@@ -63,22 +88,29 @@ const toUnix = (value) => { const n = Number(value); return Number.isFinite(n) &
 const DETAIL_FIELDS = Object.freeze(['type', 'actiontime', 'actionunixtime', 'sendunixtime', 'msgid', 'sender', 'email', 'recipient', 'deliveredto', 'deliverydomain', 'deliveryuser',
   'domain', 'user', 'host', 'ip', 'senderhost', 'senderip', 'senderauth', 'router', 'transport', 'transport_is_remote', 'size', 'spamscore', 'message']);
 
+const RECEIVED_TYPES = ['success', 'defer', 'failure', 'inprogress', 'rejected'];
 const normalizeRecord = (raw) => {
   if (!raw || typeof raw !== 'object') return null;
-  const type = ['success', 'defer', 'failure', 'inprogress'].includes(raw.type) ? raw.type : null;
-  if (!type) return null; // e.g. "rejected": mail refused on arrival, not mail sent
+  const type = RECEIVED_TYPES.includes(raw.type) ? raw.type : null;
+  if (!type) return null;
+  // Arrivals have the pseudo-user "-remote-" (nobody of this server sent them) and a refusal on arrival is always an arrival. Mail delivered to a local mailbox
+  // by one of the server's own accounts (internal mail) is neither sent nor received, so the "received" call keeps only the real arrivals.
+  const direction = raw.user === '-remote-' || type === 'rejected' ? 'in' : 'out';
+  if (raw._kind === 'received' && direction !== 'in') return null;
   const sentAt = toUnix(raw.sendunixtime) || toUnix(raw.actionunixtime);
   if (!sentAt) return null;
   // The envelope sender is in "email" (a full address); "sender" can be just a local user such as "root".
   const email = text(raw.email);
   const sender = text(raw.sender);
   const from = email.includes('@') ? email : sender.includes('@') ? sender : (email || sender);
-  const result = classifyResult(type, raw.message);
+  const result = classifyResult(type, raw.message, direction);
   const detail = {};
   for (const key of DETAIL_FIELDS) if (raw[key] !== undefined && raw[key] !== null && raw[key] !== '') detail[key] = text(raw[key]);
+  // The domain that decides who may see the line: the sender's for mail that left, the recipient's for mail that arrived.
+  const domain = direction === 'in' ? recipientDomainOf(raw) : senderDomainOf(raw);
   return {
     id: `${text(raw.msgid)}|${text(raw.recipient)}|${toUnix(raw.actionunixtime) || sentAt}|${type}`,
-    type, event: EVENT_LABELS[type], sender_domain: senderDomainOf(raw), action_unix: toUnix(raw.actionunixtime) || sentAt, sent_at: new Date(sentAt * 1000).toISOString(), sent_unix: sentAt,
+    type, direction, event: eventLabel(type, direction), sender_domain: domain, action_unix: toUnix(raw.actionunixtime) || sentAt, sent_at: new Date(sentAt * 1000).toISOString(), sent_unix: sentAt,
     sender: from, recipient: text(raw.recipient), delivered_to: text(raw.deliveredto),
     result: { key: result.key, label: result.label, tone: result.tone, code: result.code }, detail
   };
@@ -91,6 +123,15 @@ const senderDomainOf = (raw) => {
   const field = text(raw.domain).trim().toLowerCase();
   if (DOMAIN_LIKE.test(field)) return field;
   for (const candidate of [raw.email, raw.sender]) {
+    const value = text(candidate).trim().toLowerCase();
+    const at = value.lastIndexOf('@');
+    if (at > 0 && DOMAIN_LIKE.test(value.slice(at + 1))) return value.slice(at + 1);
+  }
+  return '';
+};
+
+const recipientDomainOf = (raw) => {
+  for (const candidate of [raw.recipient, raw.deliveredto]) {
     const value = text(candidate).trim().toLowerCase();
     const at = value.lastIndexOf('@');
     if (at > 0 && DOMAIN_LIKE.test(value.slice(at + 1))) return value.slice(at + 1);
@@ -127,10 +168,11 @@ const internals = { createClient: (credentials) => new WhmClient(credentials) };
 // answers also applies to what was stored earlier.
 const publicRow = (row, withServer) => {
   const detail = row.detail && typeof row.detail === 'object' ? row.detail : {};
-  const result = classifyResult(row.event_type, detail.message);
+  const direction = row.direction === 'in' ? 'in' : 'out';
+  const result = classifyResult(row.event_type, detail.message, direction);
   const sentUnix = Math.floor(new Date(row.sent_at).getTime() / 1000);
   return {
-    id: row.record_key, type: row.event_type, event: EVENT_LABELS[row.event_type], sender_domain: row.sender_domain,
+    id: row.record_key, type: row.event_type, direction, event: eventLabel(row.event_type, direction), sender_domain: row.sender_domain,
     action_unix: Math.floor(new Date(row.action_at).getTime() / 1000), sent_at: new Date(row.sent_at).toISOString(), sent_unix: sentUnix,
     sender: row.sender, recipient: row.recipient, delivered_to: row.delivered_to,
     result: { key: result.key, label: result.label, tone: result.tone, code: result.code }, detail,
@@ -138,13 +180,13 @@ const publicRow = (row, withServer) => {
   };
 };
 
-const createService = ({ credentialsFor, serverIdOf, serverIdsOf, allServers, createClient = (credentials) => internals.createClient(credentials), now = Date.now, store = defaultStore, retentionDays = async () => 30 } = {}) => {
+const createService = ({ credentialsFor, serverIdOf, serverIdsOf, allServers, createClient = (credentials) => internals.createClient(credentials), now = Date.now, store = defaultStore, retentionDays = async () => 30, inboundFor = async () => false } = {}) => {
   const running = new Map();
   const lastRead = new Map();
 
   // Reads one window of one server and stores what is a sent-mail line. Returns what the server answered, for the diagnostics.
-  const readWindow = async (client, serverId, sinceUnix, untilUnix) => {
-    const { records: raw, truncated, stats = [] } = await client.emailTrack({ sinceUnix, untilUnix, maxPerKind: MAX_PER_KIND });
+  const readWindow = async (client, serverId, sinceUnix, untilUnix, inbound) => {
+    const { records: raw, truncated, stats = [] } = await client.emailTrack({ sinceUnix, untilUnix, maxPerKind: MAX_PER_KIND, inbound });
     const returned = {};
     const sources = {};
     const records = [];
@@ -154,7 +196,8 @@ const createService = ({ credentialsFor, serverIdOf, serverIdsOf, allServers, cr
       const name = senderDomainOf(item || {}) || '(sistema)';
       sources[name] = (sources[name] || 0) + 1;
       const record = normalizeRecord(item);
-      if (record) records.push(record); else otherType += 1;
+      // An arrival is kept only for a server whose received mail comes from the cPanel; with a spam service the provider is the source.
+      if (record && (record.direction === 'out' || inbound)) records.push(record); else otherType += 1;
     }
     const stored = await store.upsert(serverId, records);
     return { returned, sources, other_type: otherType, calls: stats, truncated, partial: stats.some((stat) => stat.error), stored };
@@ -162,12 +205,12 @@ const createService = ({ credentialsFor, serverIdOf, serverIdsOf, allServers, cr
 
   // A window that comes back at the limit is read again in two halves (the lines already stored are not duplicated), down to a few minutes: a
   // server with thousands of refused messages a day cannot push the sent mail out of the answer.
-  const readAdaptive = async (client, serverId, from, until) => {
-    const part = await readWindow(client, serverId, from, until);
+  const readAdaptive = async (client, serverId, from, until, inbound) => {
+    const part = await readWindow(client, serverId, from, until, inbound);
     if (!part.truncated || until - from <= MIN_SPLIT_SECONDS * 2) return part;
     const middle = Math.floor((from + until) / 2);
-    const left = await readAdaptive(client, serverId, from, middle);
-    const right = await readAdaptive(client, serverId, middle - 1, until);
+    const left = await readAdaptive(client, serverId, from, middle, inbound);
+    const right = await readAdaptive(client, serverId, middle - 1, until, inbound);
     const merge = (a, b) => {
       const sum = (x, y) => { const out = { ...x }; for (const [k, n] of Object.entries(y)) out[k] = (out[k] || 0) + n; return out; };
       return { returned: sum(a.returned, b.returned), sources: sum(a.sources, b.sources), other_type: a.other_type + b.other_type, calls: [...a.calls, ...b.calls],
@@ -186,12 +229,13 @@ const createService = ({ credentialsFor, serverIdOf, serverIdsOf, allServers, cr
     let from = state.through ? Math.max(floor, state.through - OVERLAP_SECONDS) : floor;
     if (!backfill && !state.through) from = nowSec - 86400;
     const client = createClient(await credentialsFor(serverId));
+    const inbound = await inboundFor(serverId);
     const total = { returned: {}, sources: {}, other_type: 0, calls: [], truncated: false, partial: false, stored: 0, windows: 0 };
     let failure = null;
     while (from < nowSec) {
       const until = Math.min(nowSec + 60, from + WINDOW_SECONDS);
       try {
-        const part = await readAdaptive(client, serverId, from, until);
+        const part = await readAdaptive(client, serverId, from, until, inbound);
         for (const [type, n] of Object.entries(part.returned)) total.returned[type] = (total.returned[type] || 0) + n;
         for (const [name, n] of Object.entries(part.sources)) total.sources[name] = (total.sources[name] || 0) + n;
         total.other_type += part.other_type; total.calls.push(...part.calls); total.truncated = total.truncated || part.truncated; total.partial = total.partial || part.partial;
@@ -229,7 +273,7 @@ const createService = ({ credentialsFor, serverIdOf, serverIdsOf, allServers, cr
 
   // `domain` is one domain of the scope, or ALL ("todos os domínios"). For all of them: the Super Admin gets everything every WHM server
   // reports (system mail included); any other account gets the mail of the domains of its scope.
-  const search = async ({ domain, scope = [], admin = false, query = {}, diagnostics = false }) => {
+  const search = async ({ domain, scope = [], admin = false, query = {}, diagnostics = false, direction = 'out' }) => {
     const filters = parseFilters(query);
     const pageSize = parsePageSize(query.page_size);
     let serverIds;
@@ -249,14 +293,14 @@ const createService = ({ credentialsFor, serverIdOf, serverIdsOf, allServers, cr
     const sinceUnix = Math.floor(now() / 1000) - Math.min(filters.seconds, retention * 86400);
     const wanted = STATUS_FILTERS[filters.status];
     const found = await store.search({
-      serverIds, domains: domain === ALL ? (admin ? null : scope) : [domain], sinceUnix, types: wanted, q: filters.q, by: filters.by,
+      serverIds, direction, domains: domain === ALL ? (admin ? null : scope) : [domain], sinceUnix, types: wanted, q: filters.q, by: filters.by,
       page: Math.floor(Number(query.page)) || 1, pageSize });
     const reads = serverIds.map((id) => lastRead.get(id)).filter(Boolean);
     // A server whose last collection failed (kept from the last run in this process): what is stored is still shown, flagged as partial.
     const failedReads = serverIds.map((id) => ({ id, read: lastRead.get(id) })).filter((item) => item.read?.error);
     return {
       filters: { period: filters.period, status: filters.status, by: filters.by, q: filters.q },
-      rows: found.rows.map((row) => publicRow(row, admin && domain === ALL)), filtered_total: found.filtered, period_total: found.period,
+      rows: found.rows.map((row) => publicRow(row, admin && domain === ALL)), direction, filtered_total: found.filtered, period_total: found.period,
       page: found.page, pages: found.pages, page_size: pageSize, retention_days: retention,
       truncated: reads.some((read) => read.truncated), partial: reads.some((read) => read.partial) || failedReads.length > 0, collecting: collection.collecting,
       last_run_at: collection.last_run_at, servers_failed: failedReads.length,
@@ -273,4 +317,4 @@ const createService = ({ credentialsFor, serverIdOf, serverIdsOf, allServers, cr
   return { search, collect };
 };
 
-module.exports = { internals, SentError, classifyResult, normalizeRecord, parseFilters, parsePageSize, createService, publicRow, PERIODS, PAGE_SIZES, MAX_PER_KIND, ALL, EVENT_LABELS };
+module.exports = { internals, SentError, classifyResult, normalizeRecord, parseFilters, parsePageSize, createService, publicRow, PERIODS, PAGE_SIZES, MAX_PER_KIND, ALL, EVENT_LABELS, IN_EVENT_LABELS, classifyInbound };

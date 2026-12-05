@@ -61,7 +61,10 @@ async function run() {
   let created = await servers.createServer({ ...good, host: ' SRV.Example.COM ', token: ` ${WHM_SECRET} ` }, adminId);
   const srv1 = created.server;
   assert.equal(created.whm_token_changed, true); assert.equal(created.matrix_password_changed, true);
-  assert.deepEqual(Object.keys(srv1).sort(), ['domains_active', 'domains_total', 'has_matrix_password', 'has_token', 'history_last_run_at', 'host', 'id', 'kind', 'matrix_configured', 'matrix_user', 'name', 'sync_at', 'sync_status', 'updated_at', 'whm_user']);
+  // the spam service: on when a connection is given at creation, its credentials stay saved while it is off, and it cannot be turned on without them
+  assert.deepEqual([srv1.spam_enabled, srv1.spam_provider], [true, 'spfbl'], 'a server created with the provider\'s credentials has the service on');
+
+  assert.deepEqual(Object.keys(srv1).sort(), ['domains_active', 'domains_total', 'has_matrix_password', 'has_token', 'history_last_run_at', 'host', 'id', 'kind', 'matrix_configured', 'matrix_user', 'name', 'spam_enabled', 'spam_provider', 'sync_at', 'sync_status', 'updated_at', 'whm_user']);
   assert.equal(srv1.kind, 'cpanel', 'the default type is cPanel');
   await bad({ ...good, name: 'Outro tipo', host: 'k.example.com', matrix_user: 'k@example.com', kind: 'outro' }, 'SPFBL_SERVER_KIND_INVALID');
   const typed = (await servers.createServer({ ...good, name: 'Tipo explícito', host: 'k.example.com', matrix_user: 'k@example.com', kind: 'cpanel' }, adminId)).server;
@@ -218,6 +221,23 @@ async function run() {
   await assert.rejects(servers.matrixCredentialsToValidate({ matrix_user: 'a@example.com' }), { code: 'SPFBL_MATRIX_INCOMPLETE' });
   await assert.rejects(servers.matrixCredentialsToValidate({ matrix_password: 'x' }), { code: 'SPFBL_MATRIX_INCOMPLETE' });
   assert.equal((await pg.query('SELECT count(*)::int AS n FROM spfbl_whm_servers')).rows[0].n, rows0, 'validating stores nothing');
+  // The spam service of a server: its provider's credentials stay saved while it is off, and it cannot be on without them.
+  const spamSrv = (await servers.createServer({ name: 'Servidor SPAM', host: 'spam.example.com', whm_user: 'root', token: WHM_SECRET }, adminId)).server;
+  assert.deepEqual([spamSrv.spam_enabled, spamSrv.spam_provider], [false, 'spfbl'], 'without credentials the service is off: the received mail comes from the cPanel');
+  await assert.rejects(servers.updateServer(spamSrv.id, { spam_enabled: true }, adminId), { code: 'SPFBL_SPAM_CREDENTIALS_REQUIRED' });
+  await assert.rejects(servers.updateServer(spamSrv.id, { spam_enabled: 'yes' }, adminId), { code: 'SPFBL_SPAM_INVALID' });
+  await assert.rejects(servers.updateServer(spamSrv.id, { spam_provider: 'other' }, adminId), { code: 'SPFBL_SPAM_PROVIDER_INVALID' });
+  const on = await servers.updateServer(spamSrv.id, { spam_enabled: true, matrix_user: 'spam@example.com', matrix_password: MATRIX_SECRET }, adminId);
+  assert.equal(on.server.spam_enabled, true); assert.equal((await servers.matrixServers()).some((x) => x.id === spamSrv.id), true);
+  const off = await servers.updateServer(spamSrv.id, { spam_enabled: false }, adminId);
+  assert.deepEqual([off.server.spam_enabled, off.server.matrix_configured], [false, true], 'the credentials stay saved while it is off');
+  assert.equal((await servers.matrixServers()).some((x) => x.id === spamSrv.id), false, 'a server with the service off is not collected from the provider');
+  await assert.rejects(servers.getMatrixCredentials(spamSrv.id), { code: 'SPAM_SERVICE_OFF', statusCode: 409 });
+  assert.equal((await servers.updateServer(spamSrv.id, { spam_enabled: true }, adminId)).server.spam_enabled, true, 'turned on again without typing the credentials');
+  const gone = await servers.updateServer(spamSrv.id, { remove_matrix: true }, adminId);
+  assert.deepEqual([gone.server.spam_enabled, gone.server.matrix_configured], [false, false], 'removing the connection turns the service off');
+  await servers.removeServer(spamSrv.id, true);
+
   // Only an access key is accepted; a password saved before the change is never sent to the provider.
   for (const bad of ['short', 'password-with-no-prefix-0123456789abcdefghijklmnopqrstuvwx', `${MATRIX_SECRET}x`, MATRIX_SECRET.slice(1), MATRIX_SECRET.replace('spfbl_', 'spfbx_')]) {
     await assert.rejects(servers.matrixCredentialsToValidate({ matrix_user: 'a@example.com', matrix_password: bad }), { code: 'SPFBL_MATRIX_KEY_INVALID' }, bad.slice(0, 12));
@@ -324,7 +344,7 @@ async function run() {
   for (const line of ["router.post('/whm-servers/validate/whm', requireSuperAdmin, spfblTestLimiter,", "router.post('/whm-servers/validate/matrix', requireSuperAdmin, spfblTestLimiter,"]) assert.ok(routes.includes(line), line);
   for (const line of ["router.post('/whm-servers', requireSuperAdmin, guardFixed('spfbl_settings')", "router.put('/whm-servers/:id', requireSuperAdmin, uuidParam('id'), guardFixed('spfbl_settings')", "router.delete('/whm-servers/:id', requireSuperAdmin, uuidParam('id'), guardFixed('spfbl_settings')"]) assert.ok(routes.includes(line), `${line} needs the reauthentication grant`);
   assert.match(routes, /router\.post\('\/whm-servers\/:id\/matrix\/test', requireSuperAdmin, uuidParam\('id'\), spfblTestLimiter,/);
-  assert.equal((routes.match(/router\.(get|put|post|delete|patch)\(/g) || []).length, 36, 'every route must be reviewed here (domains: test-spfbl-whm.js, access: test-spfbl-access.js, sent mail: test-spfbl-sent.js and test-spfbl-history.js)');
+  assert.equal((routes.match(/router\.(get|put|post|delete|patch)\(/g) || []).length, 38, 'every route must be reviewed here (domains: test-spfbl-whm.js, access: test-spfbl-access.js, sent mail: test-spfbl-sent.js and test-spfbl-history.js)');
   const server = read('backend/src/server.js');
   assert.ok(server.indexOf("app.use('/api/spfbl', require('./routes/spfblRoutes'))") < server.indexOf("function apiNotFound"));
   // sensitiveOperationLimiter allows 5 mutations per 15 min (sized for backup export): wrong for routine admin work.

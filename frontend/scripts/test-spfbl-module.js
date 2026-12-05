@@ -62,15 +62,15 @@ for (const noisy of [new Error('boom'), null, undefined, {}, failure(500, null),
 
 // ---- Payloads: each form sends only its own fields; empty secrets are never sent ----
 const form = { name: ' Servidor 1 ', host: ' SRV.example.com ', user: ' root ', token: '', matrixUser: ' ops@example.com ', matrixPassword: '' };
-assert.deepEqual(spfbl.buildServerPayload(form), { name: 'Servidor 1', kind: 'cpanel', host: 'SRV.example.com', whm_user: 'root', matrix_user: 'ops@example.com' }, 'empty secrets are not sent; the type defaults to cPanel');
-assert.deepEqual(spfbl.buildServerPayload({ ...form, token: '  TOKEN0123456789ABCDEF ', matrixPassword: ' keep spaces ' }), { name: 'Servidor 1', kind: 'cpanel', host: 'SRV.example.com', whm_user: 'root', matrix_user: 'ops@example.com', token: 'TOKEN0123456789ABCDEF', matrix_password: ' keep spaces ' }, 'a token is trimmed, a password is sent exactly as typed');
+assert.deepEqual(spfbl.buildServerPayload(form), { name: 'Servidor 1', kind: 'cpanel', host: 'SRV.example.com', whm_user: 'root', matrix_user: 'ops@example.com', spam_enabled: false, spam_provider: 'spfbl' }, 'empty secrets are not sent; the type defaults to cPanel');
+assert.deepEqual(spfbl.buildServerPayload({ ...form, token: '  TOKEN0123456789ABCDEF ', matrixPassword: ' keep spaces ' }), { name: 'Servidor 1', kind: 'cpanel', host: 'SRV.example.com', whm_user: 'root', matrix_user: 'ops@example.com', spam_enabled: false, spam_provider: 'spfbl', token: 'TOKEN0123456789ABCDEF', matrix_password: ' keep spaces ' }, 'a token is trimmed, a password is sent exactly as typed');
 assert.deepEqual(spfbl.buildWhmValidation({ id: 'x', host: ' h.example.com ', user: ' root ', token: ' T0123456789ABCDEF ' }), { id: 'x', host: 'h.example.com', whm_user: 'root', token: 'T0123456789ABCDEF' });
 assert.deepEqual(spfbl.buildWhmValidation({ host: 'h', user: 'u', token: '' }), { host: 'h', whm_user: 'u' }, 'a blank token is not sent (the server uses the saved one for the same target)');
 assert.deepEqual(spfbl.buildMatrixValidation({ id: 'x', matrixUser: ' a@example.com ', matrixPassword: ' p ' }), { id: 'x', matrix_user: 'a@example.com', matrix_password: ' p ' });
 assert.deepEqual(Object.keys(spfbl.buildMatrixValidation({ matrixUser: 'a', matrixPassword: '' })), ['matrix_user'], 'the Matrix check never carries WHM fields');
 assert.deepEqual(spfbl.SERVER_KINDS.map((k) => k.value), ['cpanel']); assert.equal(spfbl.kindLabel('cpanel'), 'cPanel (WHM)'); assert.equal(spfbl.kindLabel(undefined), 'cPanel (WHM)');
 assert.equal(spfbl.removalSummary({ domains_total: 0 }), 'Este servidor não tem domínios vinculados.'); assert.equal(spfbl.removalSummary({ domains_total: 1 }), 'Este servidor tem 1 domínio vinculado.'); assert.equal(spfbl.removalSummary({ domains_total: 7 }), 'Este servidor tem 7 domínios vinculados.');
-assert.deepEqual(spfbl.serverSummary([{ matrix_configured: true }, { matrix_configured: false }]), { total: 2, withMatrix: 1 }); assert.deepEqual(spfbl.serverSummary(undefined), { total: 0, withMatrix: 0 });
+assert.deepEqual(spfbl.serverSummary([{ spam_enabled: true, matrix_configured: true }, { spam_enabled: false, matrix_configured: true }]), { total: 2, withMatrix: 1 }); assert.deepEqual(spfbl.serverSummary(undefined), { total: 0, withMatrix: 0 });
 assert.deepEqual(spfbl.filterDomains([{ id: 'a', name: 'a.com', no_server: true }, { id: 'b', name: 'b.com', no_server: false }], { status: 'no_server' }).map((d) => d.id), ['a'], 'domains without a server can be listed on their own');
 assert.equal(spfbl.domainState({ active: false, source: 'whm', no_server: true }).label, 'Sem servidor de consulta');
 
@@ -125,7 +125,7 @@ assert.match(serverDialog, /tokenRef\.current\.value = ''/); assert.match(server
 const removeDialog = read('src/components/spfbl/SpfblRemoveServerDialog.jsx');
 assert.match(removeDialog, /useState\(''\)/, 'no default choice'); assert.match(removeDialog, /disabled=\{busy \|\| !choice\}/, 'nothing happens until a choice is made');
 const layout = read('src/layouts/DashboardLayout.jsx');
-assert.match(layout, /modules\.spfbl === true \? \[\{ name: 'SPFBL Report', href: '\/spfbl', icon: Bug \}\]/);
+assert.match(layout, /modules\.spfbl === true \? \[\{ name: 'Mail Report', href: '\/spfbl', icon: Bug \}\]/);
 assert.match(read('src/App.jsx'), /<Route path="\/spfbl" element=\{<Spfbl \/>\} \/>/);
 assert.ok(read('src/App.jsx').indexOf('path="/spfbl"') < read('src/App.jsx').indexOf('requiredRole="admin"'), 'the page sits in the ProtectedRoute for any signed-in account; the server decides');
 assert.match(read('src/pages/Settings.jsx'), /\{canManageSystem && <ModulesCard \/>\}/);

@@ -76,12 +76,14 @@ export const describeError = (error, fallback) => {
   return SPECIFIC_MESSAGES[data.code] || data.error || fallback;
 };
 
+// Homologated spam service providers (more will come).
+export const SPAM_PROVIDERS = Object.freeze([{ value: 'spfbl', label: 'SPFBL (Matrix)' }]);
 export const SERVER_KINDS = Object.freeze([{ value: 'cpanel', label: 'cPanel (WHM)' }]);
 export const kindLabel = (kind) => SERVER_KINDS.find((item) => item.value === kind)?.label || 'cPanel (WHM)';
 
 // A server form sends only what the person typed: an empty secret means "keep the saved one" and is simply not sent.
-export const buildServerPayload = ({ name, kind, host, user, token, matrixUser, matrixPassword }) => {
-  const payload = { name: String(name ?? '').trim(), kind: kind || 'cpanel', host: String(host ?? '').trim(), whm_user: String(user ?? '').trim(), matrix_user: String(matrixUser ?? '').trim() };
+export const buildServerPayload = ({ name, kind, host, user, token, matrixUser, matrixPassword, spamEnabled = false, spamProvider = 'spfbl' }) => {
+  const payload = { name: String(name ?? '').trim(), kind: kind || 'cpanel', host: String(host ?? '').trim(), whm_user: String(user ?? '').trim(), matrix_user: String(matrixUser ?? '').trim(), spam_enabled: Boolean(spamEnabled), spam_provider: spamProvider };
   if (token) payload.token = String(token).trim();
   if (matrixPassword) payload.matrix_password = matrixPassword;
   return payload;
@@ -97,7 +99,7 @@ export const removalSummary = (server) => {
 };
 export const serverSummary = (servers) => {
   const list = Array.isArray(servers) ? servers : [];
-  return { total: list.length, withMatrix: list.filter((server) => server.matrix_configured).length };
+  return { total: list.length, withMatrix: list.filter((server) => server.spam_enabled).length };
 };
 export const NO_SERVER_LABEL = 'Sem servidor de consulta';
 

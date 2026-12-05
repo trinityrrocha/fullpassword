@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import SpfblHistory from './SpfblHistory';
+import SpfblReceived from './SpfblReceived';
 import SpfblSent from './SpfblSent';
 
 const SUBTABS = Object.freeze([['received', 'Recebidos'], ['sent', 'Enviados']]);
@@ -23,7 +23,7 @@ export default function SpfblHistoryTabs() {
             className={`rounded-md px-4 py-1.5 text-sm font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-600 ${tab === key ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}>{label}</button>
         ))}
       </div>
-      <div role="tabpanel" id="history-subtab-panel" aria-labelledby={`history-subtab-${tab}`}>{tab === 'received' ? <SpfblHistory /> : <SpfblSent />}</div>
+      <div role="tabpanel" id="history-subtab-panel" aria-labelledby={`history-subtab-${tab}`}>{tab === 'received' ? <SpfblReceived /> : <SpfblSent />}</div>
     </div>
   );
 }

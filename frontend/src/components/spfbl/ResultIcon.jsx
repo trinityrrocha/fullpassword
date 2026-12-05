@@ -1,4 +1,4 @@
-import { Bug, CheckCheck, Clock, MailQuestionMark, ServerOff, UserRoundPen } from 'lucide-react';
+import { Ban, Bug, CheckCheck, Clock, MailQuestionMark, ServerOff, ShieldAlert, ShieldBan, UserRoundPen } from 'lucide-react';
 
 // Two icons the locked version of lucide-react does not have yet (package-question-mark and mail-exclamation-point). Same drawing as the
 // library's (ISC license), as plain SVG, so they look like the rest.
@@ -21,7 +21,9 @@ const MailExclamationPoint = (props) => (
 // The icon of each kind of result. Anything not listed (domain not found, rate limit, TLS, size, unknown) gets the generic mail alert.
 const RESULT_ICONS = Object.freeze({
   sent: CheckCheck, progress: Clock, mailbox_not_found: MailQuestionMark, blocked_spam: Bug, typo: UserRoundPen,
-  deferred: ServerOff, unreachable: ServerOff, mailbox_full: PackageQuestionMark
+  deferred: ServerOff, unreachable: ServerOff, mailbox_full: PackageQuestionMark,
+  // arrivals
+  received: CheckCheck, rbl: ShieldBan, spf: ShieldAlert, unknown_user: MailQuestionMark, relay: Ban, spam: Bug, greylist: Clock, ratelimit: Clock, deferred_in: Clock
 });
 const TONE_COLOR = Object.freeze({ ok: 'text-emerald-600', warning: 'text-amber-600', danger: 'text-red-600', info: 'text-sky-600' });
 
@@ -29,7 +31,7 @@ const TONE_COLOR = Object.freeze({ ok: 'text-emerald-600', warning: 'text-amber-
 export default function ResultBadge({ result, title }) {
   const Icon = RESULT_ICONS[result.key] || MailExclamationPoint;
   const color = TONE_COLOR[result.tone] || TONE_COLOR.info;
-  if (result.key === 'sent') {
+  if (result.key === 'sent' || result.key === 'received') {
     return <span className={`inline-flex items-center ${color}`} title={title || result.label}><Icon width={18} height={18} /><span className="sr-only">{result.label}</span></span>;
   }
   return <span className={`inline-flex max-w-full items-center gap-1.5 ${color}`} title={title || result.label}><Icon className="shrink-0" /><span className="truncate text-slate-800">{result.label}</span></span>;
