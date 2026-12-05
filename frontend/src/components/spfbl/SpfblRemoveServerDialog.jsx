@@ -39,7 +39,7 @@ export default function SpfblRemoveServerDialog({ server, onClose, onRemoved }) 
             <span><strong>Não, manter</strong> os domínios: ficam como <em>sem servidor de consulta</em> e os usuários continuam vendo apenas o histórico já coletado (sem desbloquear ou bloquear).</span>
           </label>
         </fieldset>
-        <p className="text-xs text-slate-600">A conexão Matrix deste servidor também é removida. O histórico já coletado é guardado pelo período de retenção.</p>
+        <p className="text-xs text-slate-600">A conexão com o provedor de SPAM deste servidor também é removida. O histórico já coletado é guardado pelo período de retenção.</p>
       </div>
     </FormDialog>
   );

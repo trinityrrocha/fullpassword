@@ -2,9 +2,9 @@ import { useEffect, useState } from 'react';
 import FormDialog from '../FormDialog';
 import PaginationBar from '../PaginationBar';
 import ResultBadge from './ResultIcon';
-import { getSent } from '../../services/spfblService';
+import { getReceivedMail, getSent } from '../../services/spfblService';
 import { describeError, formatIsoDateTime, formatNumber } from '../../utils/spfbl';
-import { DEFAULT_SENT_FILTERS, RESULT_OPTIONS, SEARCH_BY_OPTIONS, detailGroups, periodOptions, splitDateTime } from '../../utils/spfblSent';
+import { DEFAULT_SENT_FILTERS, RECEIVED_RESULT_OPTIONS, RESULT_OPTIONS, SEARCH_BY_OPTIONS, detailGroups, periodOptions, splitDateTime } from '../../utils/spfblSent';
 
 const field = 'mt-1 w-full min-h-9 rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900';
 const HEADERS = ['Remetente', 'Destinatário', 'Data', 'Hora', 'Resultado', ''];
@@ -33,8 +33,11 @@ function DetailsDialog({ row, onClose }) {
 }
 
 // "Enviados": the mail sent by the chosen domain, read live from its WHM server. Same scope as the received history.
-export default function SpfblSent() {
-  const [applied, setApplied] = useState({});
+export default function SpfblSent({ direction = 'out', onlyDomains = null }) {
+  const incoming = direction === 'in';
+  const fetchList = incoming ? getReceivedMail : getSent;
+  const word = incoming ? 'recebidos' : 'enviados';
+  const [applied, setApplied] = useState(onlyDomains?.length ? { domain: onlyDomains[0] } : {});
   const [draft, setDraft] = useState(null);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
@@ -48,16 +51,16 @@ export default function SpfblSent() {
     let active = true;
     (async () => {
       try {
-        const next = await getSent({ ...applied, page, page_size: pageSize });
+        const next = await fetchList({ ...applied, page, page_size: pageSize });
         if (!active) return;
         setData(next); setError('');
         setDraft((current) => current || { domain: next.domain, ...next.filters });
       } catch (failure) {
-        if (active) setError(describeError(failure, 'Não foi possível consultar os e-mails enviados.'));
+        if (active) setError(describeError(failure, `Não foi possível consultar os e-mails ${word}.`));
       } finally { if (active) setLoading(false); }
     })();
     return () => { active = false; };
-  }, [applied, page, pageSize, tick]);
+  }, [applied, page, pageSize, tick, fetchList, word]);
 
   const submit = (event) => { event.preventDefault(); setPage(1); setLoading(true); setApplied({ ...draft }); };
   const clear = () => { setDraft((current) => ({ domain: current?.domain, ...DEFAULT_SENT_FILTERS })); setPage(1); setLoading(true); setApplied({ domain: draft?.domain }); };
@@ -70,15 +73,16 @@ export default function SpfblSent() {
 
   return (
     <div className="space-y-4">
-      <form onSubmit={submit} noValidate className="grid gap-2 rounded-xl border border-slate-200 bg-white p-3 md:grid-cols-3 xl:grid-cols-[1.3fr_1fr_1fr_1.1fr_1.5fr_auto]" aria-label="Filtros dos e-mails enviados">
+      {incoming && <p role="note" className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700" data-received-source>Estes e-mails recebidos vêm dos registros do <strong>cPanel</strong>, porque o servidor não tem serviço de SPAM ativo. É uma consulta somente leitura: não há como liberar nem bloquear remetentes aqui.</p>}
+      <form onSubmit={submit} noValidate className="grid gap-2 rounded-xl border border-slate-200 bg-white p-3 md:grid-cols-3 xl:grid-cols-[1.3fr_1fr_1fr_1.1fr_1.5fr_auto]" aria-label={`Filtros dos e-mails ${word}`}>
         <label className="block text-xs font-medium text-slate-700">Domínio
-          <select value={draft.domain} onChange={set('domain')} className={field}><option value="all">Todos os domínios</option>{data.domains_scope.map((name) => <option key={name} value={name}>{name}</option>)}</select>
+          <select value={draft.domain} onChange={set('domain')} className={field}>{!onlyDomains && <option value="all">Todos os domínios</option>}{(onlyDomains ? data.domains_scope.filter((name) => onlyDomains.includes(name)) : data.domains_scope).map((name) => <option key={name} value={name}>{name}</option>)}</select>
         </label>
         <label className="block text-xs font-medium text-slate-700">Período
           <select value={draft.period} onChange={set('period')} className={field}>{periodOptions(data.retention_days, draft.period).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
         </label>
         <label className="block text-xs font-medium text-slate-700">Resultado
-          <select value={draft.status} onChange={set('status')} className={field}>{RESULT_OPTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
+          <select value={draft.status} onChange={set('status')} className={field}>{(incoming ? RECEIVED_RESULT_OPTIONS : RESULT_OPTIONS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
         </label>
         <label className="block text-xs font-medium text-slate-700">Pesquisar por
           <select value={draft.by} onChange={set('by')} className={field}>{SEARCH_BY_OPTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
@@ -90,7 +94,7 @@ export default function SpfblSent() {
           <button type="submit" className="min-h-9 flex-1 rounded-md bg-blue-800 px-4 text-sm font-semibold text-white hover:bg-blue-900">Consultar</button>
           <button type="button" onClick={clear} className="min-h-9 flex-1 rounded-md border border-slate-300 bg-white px-3 text-sm font-medium text-blue-800 hover:bg-slate-50">Limpar</button>
         </div>
-        <p className="col-span-full text-xs text-slate-500" data-sent-last-run>Os e-mails enviados são coletados do servidor WHM de tempos em tempos (conforme a configuração do histórico) e guardados aqui pelo período de retenção; ao abrir esta aba nada é consultado no WHM.{data.last_run_at ? ` Última coleta: ${formatIsoDateTime(data.last_run_at)}.` : ''} Horário de Brasília.</p>
+        <p className="col-span-full text-xs text-slate-500" data-sent-last-run>Os e-mails {word} são coletados do servidor WHM de tempos em tempos (conforme a configuração do histórico) e guardados aqui pelo período de retenção; ao abrir esta aba nada é consultado no WHM.{data.last_run_at ? ` Última coleta: ${formatIsoDateTime(data.last_run_at)}.` : ''} Horário de Brasília.</p>
       </form>
 
       {error && <p role="alert" className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">{error}</p>}
@@ -129,11 +133,11 @@ export default function SpfblSent() {
 
       <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
         <table className="w-full min-w-[56rem] table-fixed whitespace-nowrap text-left text-[13px]">
-          <caption className="sr-only">{data.domain === 'all' ? 'E-mails enviados por todos os domínios' : `E-mails enviados pelo domínio ${data.domain}`}</caption>
+          <caption className="sr-only">{incoming ? (data.domain === 'all' ? 'E-mails recebidos por todos os domínios' : `E-mails recebidos pelo domínio ${data.domain}`) : (data.domain === 'all' ? 'E-mails enviados por todos os domínios' : `E-mails enviados pelo domínio ${data.domain}`)}</caption>
           <colgroup><col className="w-[16rem]" /><col /><col className="w-[5.5rem]" /><col className="w-[5rem]" /><col className="w-[17rem]" /><col className="w-[5.5rem]" /></colgroup>
           <thead className="text-[11px] uppercase tracking-wide text-slate-500"><tr className="border-b border-slate-200">{HEADERS.map((header) => <th key={header || 'acoes'} scope="col" className="px-3 py-2 font-semibold">{header || <span className="sr-only">Ações</span>}</th>)}</tr></thead>
           <tbody className="divide-y divide-slate-100">
-            {data.rows.length === 0 && <tr><td colSpan={HEADERS.length} className="px-3 py-6 text-center text-slate-600">Nenhum e-mail enviado com estes filtros.</td></tr>}
+            {data.rows.length === 0 && <tr><td colSpan={HEADERS.length} className="px-3 py-6 text-center text-slate-600">Nenhum e-mail {incoming ? 'recebido' : 'enviado'} com estes filtros.</td></tr>}
             {data.rows.map((row) => {
               const when = splitDateTime(row.sent_at);
               return (
@@ -152,7 +156,7 @@ export default function SpfblSent() {
           </tbody>
         </table>
       </div>
-      <PaginationBar label="Paginação dos e-mails enviados" page={data.page} pages={data.pages} total={data.filtered_total} pageSize={pageSize} onPage={setPage} onPageSize={(size) => { setPageSize(size); setPage(1); }} />
+      <PaginationBar label={`Paginação dos e-mails ${word}`} page={data.page} pages={data.pages} total={data.filtered_total} pageSize={pageSize} onPage={setPage} onPageSize={(size) => { setPageSize(size); setPage(1); }} />
       {selected && <DetailsDialog row={selected} onClose={() => setSelected(null)} />}
     </div>
   );

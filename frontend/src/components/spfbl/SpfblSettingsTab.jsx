@@ -15,7 +15,7 @@ const CARDS = [
 const summaryOf = (key, servers, overview, history) => {
   if (key === 'servers') {
     const { total, withMatrix } = serverSummary(servers);
-    return total === 0 ? 'Nenhum servidor' : `${total} ${total === 1 ? 'servidor' : 'servidores'} · ${withMatrix} com Matrix`;
+    return total === 0 ? 'Nenhum servidor' : `${total} ${total === 1 ? 'servidor' : 'servidores'} · ${withMatrix} com serviço de SPAM`;
   }
   if (key === 'retention') return history ? `${history.retention_days} dias · coleta a cada ${formatInterval(history.interval_minutes)}` : 'Global, vale para todos os servidores';
   const without = overview.domains.without_server;
@@ -23,7 +23,7 @@ const summaryOf = (key, servers, overview, history) => {
 };
 
 const DIALOGS = {
-  servers: ['Servidores', 'Servidores cPanel (WHM) e a conexão Matrix SPFBL de cada um: cadastre, edite, sincronize os domínios ou remova.'],
+  servers: ['Servidores', 'Servidores cPanel (WHM) e o serviço de SPAM de cada um: cadastre, edite, sincronize os domínios ou remova.'],
   retention: ['Retenção do histórico', 'Parâmetros globais: valem para todos os servidores.'],
   domains: ['Domínios', 'Catálogo de domínios do SPFBL.']
 };

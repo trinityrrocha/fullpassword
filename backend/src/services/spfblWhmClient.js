@@ -210,7 +210,7 @@ class WhmClient {
   // (newest first) and by chunking: the records come in chunks of 500 until a chunk is short or the cap per kind is reached.
   // Every value is validated here. Contract (cPanel API docs): data.records[] {type: success|defer|failure|inprogress, sender, email,
   // recipient, sendunixtime, actionunixtime, message, ...}.
-  async emailTrack({ sinceUnix, untilUnix, maxPerKind = 5000 }) {
+  async emailTrack({ sinceUnix, untilUnix, maxPerKind = 5000, inbound = false }) {
     const since = Number(sinceUnix);
     const until = Number(untilUnix);
     const cap = Number(maxPerKind);
@@ -223,6 +223,9 @@ class WhmClient {
       { name: 'delivered', query: `&success=1&defer=0&failure=0&inprogress=1&deliverytype=remote&max_results_by_type=0${period('sendunixtime')}${sorted('sendunixtime')}` },
       { name: 'problems', query: `&success=0&defer=1&failure=1&inprogress=0&deliverytype=all&max_results_by_type=0${period('actionunixtime')}${sorted('actionunixtime')}` }
     ];
+    // Mail that ARRIVED and was delivered to a local mailbox (a local transport, so the first call, which is remote only, never has it). Asked only for
+    // the servers whose received mail comes from the cPanel (no spam service). Refused and deferred arrivals already come with the second call.
+    if (inbound === true) kinds.push({ name: 'received', query: `&success=1&defer=0&failure=0&inprogress=0&deliverytype=local&max_results_by_type=0${period('sendunixtime')}${sorted('sendunixtime')}` });
     const started = this.now();
     const records = [];
     const stats = [];
@@ -239,6 +242,7 @@ class WhmClient {
           this.deadline = this.now() + TOTAL_DEADLINE_MS;
           const data = await this.call('emailtrack_search', `${query}&api.chunk.enable=1&api.chunk.size=${EMAIL_CHUNK}&api.chunk.start=${start}`);
           if (!Array.isArray(data.records)) throw new WhmError('O WHM não retornou os registros de envio esperados em emailtrack_search.', 'WHM_FORMAT', 502, 'WHM_FORMAT emailtrack_search');
+          for (const record of data.records) if (record && typeof record === 'object') record._kind = name; // which call it came from (the record's own fields do not say)
           records.push(...data.records);
           stat.chunks += 1; stat.records += data.records.length;
           if (data.records.length < EMAIL_CHUNK) break;

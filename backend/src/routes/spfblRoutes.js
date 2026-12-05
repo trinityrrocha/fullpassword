@@ -21,6 +21,8 @@ router.get('/overview', asyncRoute(controller.overview));
 router.get('/dashboard', asyncRoute(controller.dashboard));
 router.get('/history', asyncRoute(controller.historyList));
 router.get('/sent', spfblActionLimiter, asyncRoute(controller.sentList));
+router.get('/received-mail', spfblActionLimiter, asyncRoute(controller.receivedMailList));
+router.get('/receive-sources', spfblActionLimiter, asyncRoute(controller.receiveSources));
 router.post('/history/refresh', asyncRoute(controller.refreshHistory));
 router.get('/records/:id', asyncRoute(controller.recordDetail));
 router.post('/records/:id/status', spfblActionLimiter, asyncRoute(controller.recordStatus));

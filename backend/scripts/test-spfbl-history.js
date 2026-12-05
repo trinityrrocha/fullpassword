@@ -166,6 +166,14 @@ async function run() {
   res = await call(controller.sentList, admin, { query: { domain: 'two.example.com' } }); assert.equal(res.code, 200); assert.deepEqual(res.body.rows.map((r) => r.detail.msgid), ['s3'], 'the Super Admin sees any domain, still only that domain\'s mail');
   res = await call(controller.sentList, admin, { query: { domain: 'one.example.com' } }); assert.deepEqual([res.body.diagnostics.returned.success > 0, res.body.diagnostics.stored_period], [true, 2]); assert.equal(JSON.stringify(res.body.diagnostics).includes('@'), false, 'the Super Admin gets counts, not addresses');
   assert.deepEqual((await call(controller.sentList, admin, { query: { domain: 'one.example.com', status: 'failed' } })).body.rows.map((r) => r.detail.msgid), ['s2']);
+  // where the received mail of each domain comes from, and the received list read from the cPanel records
+  res = await call(controller.receiveSources, user('alice')); assert.equal(res.code, 200); assert.deepEqual(res.body.sources, { 'one.example.com': 'spfbl' }, 'a server with the spam service on: the provider');
+  await pg.query('UPDATE spfbl_whm_servers SET spam_enabled = FALSE WHERE id = $1', [sentServerId]);
+  res = await call(controller.receiveSources, user('alice')); assert.deepEqual(res.body.sources, { 'one.example.com': 'cpanel' }, 'the service off: the cPanel records');
+  res = await call(controller.receivedMailList, user('alice')); assert.equal(res.code, 200, JSON.stringify(res.body)); assert.equal(res.body.direction, 'in'); assert.equal(res.body.domain, 'one.example.com');
+  assert.equal((await call(controller.receivedMailList, user('alice'), { query: { domain: 'two.example.com' } })).code, 403, 'another domain is invisible');
+  assert.equal((await call(controller.receivedMailList, user('bob'))).code, 403, 'no grant, no access');
+  await pg.query('UPDATE spfbl_whm_servers SET spam_enabled = TRUE WHERE id = $1', [sentServerId]);
   await access.revokeAccess(ids.alice);
   res = await call(controller.historyList, user('alice'), { query: { domain: 'one.example.com' } }); assert.equal(res.code, 403, 'revoked access applies on the next request');
   assert.ok(calls >= 1);

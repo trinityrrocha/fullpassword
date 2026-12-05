@@ -361,7 +361,8 @@ const historyList = guarded('histórico', async (req, res) => {
 
 // Sent mail: stored by the collection of each WHM server and read from the database. Same scope as the history: only the caller's domains.
 const sentService = require('../services/spfblSentRuntime');
-const sentList = guarded('e-mails enviados', async (req, res) => {
+// Sent mail (direction out) and mail received through the cPanel records (direction in): the same stored lines, read from the two sides.
+const mailList = (direction) => async (req, res) => {
   const scope = await scopeDomains(req.user);
   if (scope.length === 0) return res.status(200).json({ domain: null, domains_scope: [], rows: [], filtered_total: 0, period_total: 0, page: 1, pages: 1, page_size: sent.PAGE_SIZES[0], filters: { period: '24h', status: 'all', by: 'any', q: '' }, truncated: false, servers_failed: 0 });
   // No domain chosen means the first domain of the scope (reading every domain at once is a choice, "all", not the default: it costs more).
@@ -369,9 +370,20 @@ const sentList = guarded('e-mails enviados', async (req, res) => {
   const chosen = req.query.domain === undefined || req.query.domain === '' ? [...scope].sort()[0] : String(req.query.domain);
   const domain = chosen === sent.ALL ? sent.ALL : requireDomain(scope, chosen);
   const admin = isSuperAdmin(req.user);
-  const result = await sentService.search({ domain, scope, admin, query: req.query, diagnostics: admin });
+  const result = await sentService.search({ domain, scope, admin, query: req.query, diagnostics: admin, direction });
   res.setHeader('Cache-Control', 'no-store');
   return res.status(200).json({ domain, domains_scope: scope, ...result });
+};
+const sentList = guarded('e-mails enviados', mailList('out'));
+const receivedMailList = guarded('e-mails recebidos (cPanel)', mailList('in'));
+
+// Where the received mail of each domain of the caller comes from: the spam provider (SPFBL) or the cPanel records. A domain with no server has none.
+const receiveSources = guarded('fontes dos recebidos', async (req, res) => {
+  const scope = await scopeDomains(req.user);
+  const rows = scope.length ? (await db.query("SELECT d.name, d.server_id, s.spam_enabled AND s.matrix_user <> '' AS provider FROM spfbl_domains d LEFT JOIN spfbl_whm_servers s ON s.id = d.server_id WHERE d.name = ANY($1::text[])", [scope])).rows : [];
+  const sources = Object.fromEntries(scope.map((name) => { const row = rows.find((r) => r.name === name); return [name, !row?.server_id ? 'none' : row.provider ? 'spfbl' : 'cpanel']; }));
+  res.setHeader('Cache-Control', 'no-store');
+  return res.status(200).json({ sources });
 });
 
 const refreshHistory = guarded('atualização do histórico', async (req, res) => {
@@ -611,6 +623,6 @@ const blockRequest = decide('block', async (actor, req, input) => {
 module.exports = {
   dashboard, historyList, refreshHistory, recordDetail, recordStatus, requestReview, unlockRecord, blockSender, adminDomains, auditList, listRequests, requestDetail, keepRequest, releaseRequest, blockRequest, resetStatusState, getHistorySettings, saveHistorySettings, collectNow, resetCollectState, STATUS_COOLDOWN_MS,
   validateWhm, validateMatrix, resetValidateState, listWhmServers, createWhmServer, updateWhmServer, removeWhmServer, testMatrix, resetTestState, TEST_COOLDOWN_MS,
-  sentList, testWhm, syncWhmServer, syncDomains, listDomains, addDomain, removeDomain, resetWhmState, WHM_COOLDOWN_MS,
+  sentList, receivedMailList, receiveSources, testWhm, syncWhmServer, syncDomains, listDomains, addDomain, removeDomain, resetWhmState, WHM_COOLDOWN_MS,
   listAccess, saveAccess, revokeAccess, overview
 };

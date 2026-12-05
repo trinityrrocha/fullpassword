@@ -39,6 +39,11 @@ const row = (n, extra = {}) => ({
   ...extra
 });
 const state = {
+  sources: null,
+  inRows: [
+    row(50, { type: 'success', direction: 'in', event: 'Recebido', result: { key: 'received', label: 'Recebido', tone: 'ok', code: null }, sender: 'cliente@origem.example', recipient: 'fin@exemplo.test' }),
+    row(51, { type: 'rejected', direction: 'in', event: 'Recusado na chegada', result: { key: 'rbl', label: 'Recusado: IP em lista de bloqueio', tone: 'danger', code: '554' }, sender: 'spam@lixo.example', recipient: 'fin@exemplo.test' })
+  ],
   calls: [], partial: false, failedServers: [], diagnostics: null, retention: 30, collecting: false, fail: null, scope: ['exemplo.test', 'outro.test'], truncated: false,
   rows: [
     row(1),
@@ -65,6 +70,11 @@ try {
     state.calls.push({ method: request.method(), api, query });
     const json = (data, status = 200) => route.fulfill({ status, json: data });
     if (api === '/spfbl/history') return json({ domain: 'exemplo.test', domains_scope: state.scope, filters: { status: 'Bloqueados', by: 'sender', email: '', start: '2026-11-21', end: '2026-11-27' }, rows: [], period_total: 0, filtered_total: 0, page: 1, pages: 1, page_size: 20, domain_no_server: false, state: { loading: false, partial: false } });
+    if (api === '/spfbl/receive-sources') return json({ sources: state.sources || {} });
+    if (api === '/spfbl/received-mail') {
+      return json({ domain: query.domain || state.scope[0], domains_scope: state.scope, direction: 'in', servers_failed: 0, partial: false, filters: { period: query.period || '24h', status: query.status || 'all', by: query.by || 'any', q: query.q || '' },
+        rows: state.inRows, filtered_total: state.inRows.length, period_total: state.inRows.length, retention_days: 30, collecting: false, page: 1, pages: 1, page_size: 20, truncated: false, last_run_at: '2026-11-27T12:10:00Z' });
+    }
     if (api === '/spfbl/sent') {
       if (state.fail) return json(state.fail.body, state.fail.status);
       if (state.scope.length === 0) return json({ domain: null, domains_scope: [], rows: [], filtered_total: 0, period_total: 0, page: 1, pages: 1, page_size: 20, filters: {}, truncated: false });
@@ -181,6 +191,33 @@ try {
   await page.getByRole('button', { name: 'Consultar' }).click();
   assert.match(await page.getByRole('alert').innerText(), /sem servidor WHM cadastrado/);
   state.fail = null;
+
+  // Received mail without a spam service: the cPanel records, read only. Mixed servers choose the source; only cPanel servers go straight to it.
+  state.scope = ['exemplo.test', 'outro.test']; state.sources = { 'exemplo.test': 'cpanel', 'outro.test': 'spfbl' };
+  await tabs.getByRole('tab', { name: 'Recebidos' }).click();
+  const sourceGroup = page.getByRole('group', { name: 'Fonte dos e-mails recebidos' }); await sourceGroup.waitFor();
+  assert.equal(await sourceGroup.getByRole('button', { name: /SPFBL/ }).getAttribute('aria-pressed'), 'true', 'the provider is the default source');
+  await sourceGroup.getByRole('button', { name: 'cPanel' }).click();
+  await page.locator('[data-received-source]').waitFor();
+  assert.match(await page.locator('[data-received-source]').innerText(), /registros do cPanel[\s\S]*somente leitura[\s\S]*não há como liberar nem bloquear/);
+  await page.getByRole('form', { name: 'Filtros dos e-mails recebidos' }).waitFor();
+  assert.deepEqual(await page.getByRole('combobox', { name: 'Domínio', exact: true }).locator('option').allTextContents(), ['exemplo.test'], 'only the domains of servers without a spam service');
+  assert.deepEqual(await page.getByRole('combobox', { name: 'Resultado', exact: true }).locator('option').allTextContents(), ['Todos', 'Recebidos', 'Adiados', 'Recusados']);
+  const inTable = page.getByRole('table', { name: 'E-mails recebidos pelo domínio exemplo.test' }); await inTable.waitFor();
+  assert.equal(await inTable.locator('tbody tr').count(), 2);
+  const refusedRow = inTable.getByRole('row').filter({ hasText: 'Recusado: IP em lista de bloqueio' });
+  assert.equal(await refusedRow.count(), 1); assert.equal(await refusedRow.locator('td').nth(4).locator('svg').count(), 1, 'an icon for the refusal');
+  assert.match(await inTable.locator('tbody tr').first().locator('td').nth(4).locator('span').first().getAttribute('class'), /text-emerald-600/, 'a received mail: the green double check');
+  assert.equal(state.calls.filter((c) => c.api === '/spfbl/received-mail').at(-1).query.domain, 'exemplo.test');
+  await refusedRow.getByRole('button', { name: /Detalhes/ }).click();
+  const inDialog = page.getByRole('dialog', { name: 'Detalhes do envio' }); await inDialog.waitFor();
+  assert.ok((await inDialog.innerText()).includes('Recusado na chegada'), 'the event is the first line of the details'); await page.keyboard.press('Escape');
+  state.sources = { 'exemplo.test': 'cpanel', 'outro.test': 'cpanel' };
+  await tabs.getByRole('tab', { name: 'Enviados' }).click(); await tabs.getByRole('tab', { name: 'Recebidos' }).click();
+  await page.getByRole('form', { name: 'Filtros dos e-mails recebidos' }).waitFor();
+  assert.equal(await page.getByRole('group', { name: 'Fonte dos e-mails recebidos' }).count(), 0, 'with only cPanel servers there is nothing to choose');
+  state.sources = null; state.scope = ['exemplo.test', 'outro.test'];
+  await tabs.getByRole('tab', { name: 'Enviados' }).click(); await page.getByRole('form', { name: 'Filtros dos e-mails enviados' }).waitFor();
 
   // Keyboard on the sub-tabs, and the other view still works.
   await tabs.getByRole('tab', { name: 'Enviados' }).focus(); await page.keyboard.press('ArrowLeft');

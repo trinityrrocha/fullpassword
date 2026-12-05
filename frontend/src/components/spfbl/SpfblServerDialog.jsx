@@ -2,7 +2,7 @@ import { useId, useRef, useState } from 'react';
 import { CheckCircle2, Loader2 } from 'lucide-react';
 import FormDialog from '../FormDialog';
 import { createWhmServer, updateWhmServer, validateMatrixCredentials, validateWhmCredentials } from '../../services/spfblService';
-import { SERVER_KINDS, buildMatrixValidation, buildServerPayload, buildWhmValidation, describeError } from '../../utils/spfbl';
+import { SERVER_KINDS, SPAM_PROVIDERS, buildMatrixValidation, buildServerPayload, buildWhmValidation, describeError } from '../../utils/spfbl';
 
 const fieldClass = 'w-full rounded-md border border-slate-300 bg-white px-2.5 py-2 text-sm outline-hidden focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 disabled:bg-slate-100 disabled:text-slate-500';
 const hintClass = 'mt-1 block text-xs font-normal text-slate-600';
@@ -23,6 +23,8 @@ export default function SpfblServerDialog({ server, onClose, onSaved }) {
   const [user, setUser] = useState(server?.whm_user || 'root');
   const [matrixUser, setMatrixUser] = useState(server?.matrix_user || '');
   const [removeMatrix, setRemoveMatrix] = useState(false);
+  const [spamEnabled, setSpamEnabled] = useState(Boolean(server?.spam_enabled));
+  const [spamProvider, setSpamProvider] = useState(server?.spam_provider || SPAM_PROVIDERS[0].value);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [whmCheck, setWhmCheck] = useState(NOT_CHECKED);
@@ -51,7 +53,7 @@ export default function SpfblServerDialog({ server, onClose, onSaved }) {
   const submit = async (event) => {
     event.preventDefault();
     setBusy('save'); setError('');
-    const payload = buildServerPayload({ name, kind, host, user, token: tokenRef.current?.value, matrixUser, matrixPassword: passwordRef.current?.value });
+    const payload = buildServerPayload({ name, kind, host, user, token: tokenRef.current?.value, matrixUser, matrixPassword: passwordRef.current?.value, spamEnabled, spamProvider });
     if (editing && removeMatrix) { delete payload.matrix_user; delete payload.matrix_password; payload.remove_matrix = true; }
     try {
       const saved = editing ? await updateWhmServer(server.id, payload) : await createWhmServer(payload);
@@ -70,7 +72,7 @@ export default function SpfblServerDialog({ server, onClose, onSaved }) {
   const saving = busy === 'save';
   return (
     <FormDialog title={editing ? `Editar servidor ${server.name}` : 'Adicionar servidor'} onClose={onClose} busy={saving} child size="xl"
-      description="O servidor lista os domínios (somente leitura) e tem a sua conexão Matrix SPFBL. Token e chave de acesso ficam cifrados no servidor e nunca voltam ao navegador."
+      description="O servidor lista os domínios e os e-mails enviados e recebidos (somente leitura) e pode ter um serviço de SPAM. Token e chave de acesso ficam cifrados no servidor e nunca voltam ao navegador."
       footer={(
         <div className="flex flex-wrap justify-end gap-2">
           <button type="button" data-dialog-cancel disabled={saving} className="rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">Cancelar</button>
@@ -114,31 +116,47 @@ export default function SpfblServerDialog({ server, onClose, onSaved }) {
           </div>
         </fieldset>
 
-        <fieldset className="space-y-3 rounded-md border border-slate-200 p-3">
-          <legend className="px-1 text-sm font-semibold text-slate-900">Conexão Matrix SPFBL deste servidor</legend>
-          {editing && server.matrix_configured && (
-            <label className="flex items-center gap-2 text-sm text-slate-700">
-              <input type="checkbox" checked={removeMatrix} onChange={(event) => setRemoveMatrix(event.target.checked)} className="h-4 w-4 rounded border-slate-300 text-indigo-600" />
-              Remover a conexão Matrix deste servidor (o histórico já coletado continua).
-            </label>
-          )}
-          {!removeMatrix && (
+        <fieldset className="space-y-3 rounded-md border border-slate-200 p-3" data-spam-service>
+          <legend className="px-1 text-sm font-semibold text-slate-900">Serviço de SPAM deste servidor</legend>
+          <label className="flex items-start gap-3 text-sm text-slate-700">
+            <input type="checkbox" role="switch" checked={spamEnabled} onChange={(event) => { setSpamEnabled(event.target.checked); if (!event.target.checked) setRemoveMatrix(false); }} className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600" />
+            <span><span className="font-medium text-slate-900">Ativar serviço de SPAM</span>
+              <span className={hintClass}>{spamEnabled ? 'Os e-mails recebidos vêm do provedor, com a análise dele e as ações de liberar e bloquear.' : 'Sem o serviço de SPAM, os e-mails recebidos vêm dos registros do cPanel (somente leitura, sem liberar nem bloquear).'}</span></span>
+          </label>
+          {spamEnabled && (
             <>
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                <label className="text-sm font-medium text-slate-700">Usuário Matrix (e-mail da conta)
-                  <input type="text" value={matrixUser} onChange={touchMatrix(setMatrixUser)} maxLength={254} autoComplete="off" spellCheck={false} className={`${fieldClass} mt-1`} />
+              <label className="block text-sm font-medium text-slate-700 md:max-w-xs">Provedor
+                <select value={spamProvider} onChange={(event) => setSpamProvider(event.target.value)} className={`${fieldClass} mt-1`}>
+                  {SPAM_PROVIDERS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+                </select>
+                <span className={hintClass}>Provedores homologados. Outros virão no futuro.</span>
+              </label>
+              {editing && server.matrix_configured && (
+                <label className="flex items-center gap-2 text-sm text-slate-700">
+                  <input type="checkbox" checked={removeMatrix} onChange={(event) => setRemoveMatrix(event.target.checked)} className="h-4 w-4 rounded border-slate-300 text-indigo-600" />
+                  Remover a conexão com o provedor deste servidor (desativa o serviço; o histórico já coletado continua).
                 </label>
-                <label className="text-sm font-medium text-slate-700">Chave de acesso do Matrix
-                  <input ref={passwordRef} type="password" autoComplete="new-password" maxLength={80} spellCheck={false} placeholder="spfbl_XXXXXXXX_..." onChange={() => setMatrixCheck(NOT_CHECKED)} className={`${fieldClass} mt-1`} />
-                  <span className={hintClass}>{editing && server.has_matrix_password ? 'Há uma chave salva. Deixe em branco para mantê-la. Se a conexão parou de funcionar, crie uma nova em Chaves de acesso, no painel do Matrix.' : 'Crie em Chaves de acesso, no painel do Matrix (formato spfbl_..., 58 caracteres). Opcional: sem a conexão o servidor só lista domínios e não coleta histórico.'}</span>
-                </label>
-              </div>
-              <div className="flex flex-wrap items-center gap-3">
-                <button type="button" disabled={busy !== ''} onClick={validateMatrix} className={validateButton}>{busy === 'matrix' ? 'Validando...' : 'Validar chave do Matrix'}</button>
-                {check(matrixCheck)}
-              </div>
+              )}
+              {!removeMatrix && (
+                <>
+                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                    <label className="text-sm font-medium text-slate-700">Usuário Matrix (e-mail da conta)
+                      <input type="text" value={matrixUser} onChange={touchMatrix(setMatrixUser)} maxLength={254} autoComplete="off" spellCheck={false} className={`${fieldClass} mt-1`} />
+                    </label>
+                    <label className="text-sm font-medium text-slate-700">Chave de acesso do Matrix
+                      <input ref={passwordRef} type="password" autoComplete="new-password" maxLength={80} spellCheck={false} placeholder="spfbl_XXXXXXXX_..." onChange={() => setMatrixCheck(NOT_CHECKED)} className={`${fieldClass} mt-1`} />
+                      <span className={hintClass}>{editing && server.has_matrix_password ? 'Há uma chave salva. Deixe em branco para mantê-la. Se a conexão parou de funcionar, crie uma nova em Chaves de acesso, no painel do Matrix.' : 'Crie em Chaves de acesso, no painel do Matrix (formato spfbl_..., 58 caracteres).'}</span>
+                    </label>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button type="button" disabled={busy !== ''} onClick={validateMatrix} className={validateButton}>{busy === 'matrix' ? 'Validando...' : 'Validar chave do Matrix'}</button>
+                    {check(matrixCheck)}
+                  </div>
+                </>
+              )}
             </>
           )}
+          {!spamEnabled && editing && server.matrix_configured && <p className="text-xs text-slate-600">As credenciais do provedor continuam salvas e voltam a valer ao ativar o serviço.</p>}
         </fieldset>
       </form>
     </FormDialog>

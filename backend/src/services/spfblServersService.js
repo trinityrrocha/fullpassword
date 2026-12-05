@@ -23,6 +23,16 @@ const normalizeKind = (value) => {
 };
 const requireId = (id) => { if (typeof id !== 'string' || !UUID_PATTERN.test(id)) fail('Servidor não encontrado.', 'SPFBL_SERVER_NOT_FOUND', 404); return id; };
 
+// The spam service of a server: a homologated provider (today only SPFBL, through the Matrix) that classifies the mail it receives. Off, the received
+// mail comes from the cPanel records. The provider's credentials stay saved while it is off.
+const SPAM_PROVIDERS = Object.freeze(['spfbl']);
+const spamChoice = (input, current) => {
+  if (input.spam_enabled !== undefined && typeof input.spam_enabled !== 'boolean') fail('Dados inválidos.', 'SPFBL_SPAM_INVALID');
+  if (input.spam_provider !== undefined && !SPAM_PROVIDERS.includes(input.spam_provider)) fail('Escolha um provedor de SPAM homologado.', 'SPFBL_SPAM_PROVIDER_INVALID');
+  return { provider: input.spam_provider !== undefined ? input.spam_provider : (current?.spam_provider || 'spfbl'), enabled: input.spam_enabled };
+};
+const SPAM_NEEDS_KEY = 'Para ativar o serviço de SPAM, informe o usuário e a chave de acesso do provedor.';
+
 const sanitize = (row) => ({
   id: row.id,
   name: row.name,
@@ -33,6 +43,8 @@ const sanitize = (row) => ({
   matrix_user: row.matrix_user || '',
   has_matrix_password: Boolean(row.encrypted_matrix_password),
   matrix_configured: Boolean(row.matrix_user && row.encrypted_matrix_password),
+  spam_enabled: Boolean(row.spam_enabled),
+  spam_provider: row.spam_provider || 'spfbl',
   sync_at: row.sync_at || null,
   sync_status: row.sync_status || null,
   history_last_run_at: row.history_last_run_at || null,
@@ -76,13 +88,16 @@ const createServer = async (input, actorId) => {
   const matrixUser = given(input, 'matrix_user') ? normalizeMatrixUser(input.matrix_user) : '';
   const matrixSecret = given(input, 'matrix_password') ? normalizeAccessKey(input.matrix_password) : null;
   if (Boolean(matrixUser) !== Boolean(matrixSecret)) fail('Informe o usuário e a chave de acesso do Matrix juntos, ou deixe os dois vazios.', 'SPFBL_MATRIX_INCOMPLETE');
+  const spam = spamChoice(input);
+  const spamEnabled = spam.enabled === undefined ? Boolean(matrixUser) : spam.enabled;
+  if (spamEnabled && !matrixUser) fail(SPAM_NEEDS_KEY, 'SPFBL_SPAM_CREDENTIALS_REQUIRED');
   const count = Number((await db.query('SELECT count(*) AS n FROM spfbl_whm_servers')).rows[0].n);
   if (count >= SERVER_LIMIT) fail('O limite de servidores foi atingido.', 'SPFBL_SERVER_LIMIT', 422);
   try {
     const row = (await db.query(
-      `INSERT INTO spfbl_whm_servers (name, server_kind, host, whm_user, encrypted_token, matrix_user, encrypted_matrix_password, created_by)
-       VALUES ($1, $8, $2, $3, $4, $5, $6, $7) RETURNING *`,
-      [name, host, whmUser, sealSecret(PURPOSES.whm, `${whmUser}@${host}`, token), matrixUser, matrixSecret ? sealSecret(PURPOSES.matrix, matrixUser, matrixSecret) : null, actorId, kind])).rows[0];
+      `INSERT INTO spfbl_whm_servers (name, server_kind, host, whm_user, encrypted_token, matrix_user, encrypted_matrix_password, created_by, spam_enabled, spam_provider)
+       VALUES ($1, $8, $2, $3, $4, $5, $6, $7, $9, $10) RETURNING *`,
+      [name, host, whmUser, sealSecret(PURPOSES.whm, `${whmUser}@${host}`, token), matrixUser, matrixSecret ? sealSecret(PURPOSES.matrix, matrixUser, matrixSecret) : null, actorId, kind, spamEnabled, spam.provider])).rows[0];
     return { server: sanitize(row), whm_token_changed: true, matrix_password_changed: Boolean(matrixSecret) };
   } catch (error) { throw mapUnique(error); }
 };
@@ -115,13 +130,17 @@ const updateServer = async (id, input, actorId) => {
       else if (matrixUser !== current.matrix_user && current.encrypted_matrix_password) fail('Informe novamente a chave de acesso do Matrix ao alterar o usuário.', 'SPFBL_SECRET_REENTRY_REQUIRED');
       else if (matrixUser && !encryptedMatrix) fail('Informe a chave de acesso do Matrix.', 'SPFBL_MATRIX_INCOMPLETE');
     }
+    const spam = spamChoice(input, current);
+    // Removing the connection turns the service off; otherwise the choice is kept unless it is sent.
+    const spamEnabled = input.remove_matrix === true ? false : (spam.enabled === undefined ? Boolean(current.spam_enabled) : spam.enabled);
+    if (spamEnabled && (!matrixUser || !encryptedMatrix)) fail(SPAM_NEEDS_KEY, 'SPFBL_SPAM_CREDENTIALS_REQUIRED');
     const row = (await client.query(
       `UPDATE spfbl_whm_servers SET name = $2, host = $3, whm_user = $4, encrypted_token = $5, matrix_user = $6, encrypted_matrix_password = $7,
-              server_kind = $8, updated_at = CURRENT_TIMESTAMP WHERE id = $1 RETURNING *`,
-      [current.id, name, host, whmUser, encryptedToken, matrixUser, encryptedMatrix, kind])).rows[0];
+              server_kind = $8, spam_enabled = $9, spam_provider = $10, updated_at = CURRENT_TIMESTAMP WHERE id = $1 RETURNING *`,
+      [current.id, name, host, whmUser, encryptedToken, matrixUser, encryptedMatrix, kind, spamEnabled, spam.provider])).rows[0];
     await client.query('COMMIT');
     return { server: sanitize(row), previous_matrix_user: current.matrix_user, whm_token_changed: newToken !== null, matrix_password_changed: newMatrixSecret !== null,
-      matrix_user_changed: matrixUser !== current.matrix_user };
+      matrix_user_changed: matrixUser !== current.matrix_user, spam_enabled_changed: spamEnabled !== Boolean(current.spam_enabled) };
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {});
     throw mapUnique(error);
@@ -159,6 +178,7 @@ const getMatrixCredentials = async (id, queryable = db) => {
   }
   const secret = openSecret(row.encrypted_matrix_password, PURPOSES.matrix, row.matrix_user);
   // A password saved before the Matrix moved to access keys is not a key: the provider would only count a failed login for this IP, so it is not sent.
+  if (!row.spam_enabled) throw new SpfblSettingsError('O serviço de SPAM está desativado neste servidor: os e-mails recebidos vêm do cPanel.', 'SPAM_SERVICE_OFF', 409);
   if (!MATRIX_KEY_PATTERN.test(secret)) throw new SpfblSettingsError('O Matrix agora exige uma chave de acesso (a senha não funciona mais). Crie uma chave no painel do Matrix (Chaves de acesso) e salve-a na conexão deste servidor.', 'MATRIX_KEY_REQUIRED', 409);
   return { user: row.matrix_user, password: secret, serverId: row.id };
 };
@@ -171,7 +191,7 @@ const credentialsForDomain = async (domain, queryable = db) => {
   return getMatrixCredentials(serverId, queryable);
 };
 const matrixServers = async (queryable = db) => (await queryable.query(
-  "SELECT id, name, matrix_user FROM spfbl_whm_servers WHERE matrix_user <> '' AND encrypted_matrix_password IS NOT NULL ORDER BY lower(name)")).rows;
+  "SELECT id, name, matrix_user FROM spfbl_whm_servers WHERE spam_enabled AND matrix_user <> '' AND encrypted_matrix_password IS NOT NULL ORDER BY lower(name)")).rows;
 
 // Credentials typed in the form, checked WITHOUT storing anything. A blank secret means "the saved one" and is only honoured for the
 // same target (host+user / Matrix user) of an existing server: otherwise the person must type it again.
@@ -207,4 +227,4 @@ const matrixCredentialsToValidate = async (input, queryable = db) => {
   return null;
 };
 
-module.exports = { KINDS, credentialsToValidate, matrixCredentialsToValidate, SERVER_LIMIT, listServers, createServer, updateServer, removeServer, getWhmCredentials, getMatrixCredentials, credentialsForDomain, serverIdOfDomain, matrixServers };
+module.exports = { SPAM_PROVIDERS, KINDS, credentialsToValidate, matrixCredentialsToValidate, SERVER_LIMIT, listServers, createServer, updateServer, removeServer, getWhmCredentials, getMatrixCredentials, credentialsForDomain, serverIdOfDomain, matrixServers };

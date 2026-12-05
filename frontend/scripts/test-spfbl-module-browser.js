@@ -54,7 +54,7 @@ const uid = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const newState = () => ({
   history: { retention_days: 30, interval_minutes: 60, window_start: '00:00', window_end: '23:59', sent_interval_minutes: 30, sent_window_start: '00:00', sent_window_end: '23:59', retention_options: [30, 60, 90], interval_options: [5, 10, 15, 30, 60, 120, 180], timezone: 'America/Sao_Paulo', servers: [{ id: uid(1), name: 'Servidor Principal', matrix: true, last_run_at: '2026-11-24T09:00:00Z' }], stored: { rows: 4321, oldest_at: '2026-10-25T10:00:00Z', newest_at: '2026-11-24T10:00:00Z' }, running: false },
   enabled: false, role: 'super_admin', failToggle: false, calls: [], whmCooldown: false,
-  servers: [{ id: uid(1), name: 'Servidor Principal', kind: 'cpanel', host: 'srv.example.com', whm_user: 'root', has_token: true, matrix_user: 'ops@example.com', has_matrix_password: true, matrix_configured: true, sync_at: null, sync_status: null, history_last_run_at: null, domains_total: 120, domains_active: 108, updated_at: '2026-11-21T00:00:00Z' }],
+  servers: [{ id: uid(1), name: 'Servidor Principal', kind: 'cpanel', host: 'srv.example.com', whm_user: 'root', has_token: true, matrix_user: 'ops@example.com', has_matrix_password: true, matrix_configured: true, spam_enabled: true, spam_provider: 'spfbl', sync_at: null, sync_status: null, history_last_run_at: null, domains_total: 120, domains_active: 108, updated_at: '2026-11-21T00:00:00Z' }],
   domains: [
     ...Array.from({ length: 120 }, (_, i) => ({ id: uid(100 + i), name: `site${String(i).padStart(3, '0')}.example.com`, source: 'whm', server_id: uid(1), server_name: 'Servidor Principal', no_server: false, cpanel_user: `acct${i % 7}`, suspended: i % 10 === 0, active: i % 10 !== 0, last_seen_at: null, created_at: '2026-11-20T00:00:00Z' })),
     { id: uid(900), name: 'manual.example.org', source: 'manual', cpanel_user: null, suspended: false, active: true, last_seen_at: null, created_at: '2026-11-20T00:00:00Z' }
@@ -126,7 +126,7 @@ try {
       if (!reauthGate(route, body, 'spfbl_settings')) return;
       if (state.servers.some((v) => v.name.toLowerCase() === String(body.name).toLowerCase())) return json({ code: 'SPFBL_SERVER_NAME_EXISTS', error: 'Já existe um servidor com este nome.' }, 409);
       const server = { id: uid(10 + state.servers.length), name: body.name, kind: body.kind, host: body.host, whm_user: body.whm_user, has_token: Boolean(body.token), matrix_user: body.matrix_user || '', has_matrix_password: Boolean(body.matrix_password),
-        matrix_configured: Boolean(body.matrix_user && body.matrix_password), sync_at: null, sync_status: null, history_last_run_at: null, domains_total: 0, domains_active: 0, updated_at: null };
+        matrix_configured: Boolean(body.matrix_user && body.matrix_password), spam_enabled: Boolean(body.spam_enabled), spam_provider: body.spam_provider || 'spfbl', sync_at: null, sync_status: null, history_last_run_at: null, domains_total: 0, domains_active: 0, updated_at: null };
       state.servers.push(server); return json({ server }, 201);
     }
     if (api === '/spfbl/whm-servers/validate/whm' && method === 'POST') {
@@ -153,7 +153,8 @@ try {
         if (reentry) return json({ code: 'SPFBL_SECRET_REENTRY_REQUIRED', error: 'Informe novamente a senha.' }, 400);
         for (const key of ['name', 'host', 'whm_user']) if (body[key] !== undefined) target[key === 'whm_user' ? 'whm_user' : key] = body[key];
         if (body.token) target.has_token = true;
-        if (body.remove_matrix) Object.assign(target, { matrix_user: '', has_matrix_password: false, matrix_configured: false });
+        if (body.spam_enabled !== undefined) target.spam_enabled = body.spam_enabled;
+        if (body.remove_matrix) Object.assign(target, { matrix_user: '', has_matrix_password: false, matrix_configured: false, spam_enabled: false });
         else { if (body.matrix_user !== undefined) target.matrix_user = body.matrix_user; if (body.matrix_password) target.has_matrix_password = true; target.matrix_configured = Boolean(target.matrix_user && target.has_matrix_password); }
         return json({ server: target });
       }
@@ -316,16 +317,16 @@ try {
   // ================= 3. Super Admin page =================
   state = newState(); state.enabled = true;
   await open('page');
-  await page.getByRole('heading', { level: 1, name: 'SPFBL Report' }).waitFor();
+  await page.getByRole('heading', { level: 1, name: 'Mail Report' }).waitFor();
   assert.equal(await page.getByText('Conexão Matrix SPFBL').count(), 0, 'connection settings are hidden until a gear is used');
-  assert.equal(await page.getByRole('button', { name: 'Configurações do SPFBL Report', exact: true }).count(), 1, 'one tab, no gear in the header');
-  await page.getByRole('button', { name: 'Configurações do SPFBL Report', exact: true }).click();
+  assert.equal(await page.getByRole('button', { name: 'Configurações do Mail Report', exact: true }).count(), 1, 'one tab, no gear in the header');
+  await page.getByRole('button', { name: 'Configurações do Mail Report', exact: true }).click();
   const cards = page.getByRole('list').filter({ has: page.getByRole('button', { name: 'Configurar Servidores' }) }).getByRole('listitem');
   assert.equal(await cards.count(), 3, 'three cards: Servidores, Retenção do histórico, Domínios');
   assert.match(await cards.nth(2).innerText(), /109 ativos de 121/);
   await shot('settings-tab-1280');
 
-  assert.match(await cards.nth(0).innerText(), /Servidores[\s\S]*1 servidor · 1 com Matrix/);
+  assert.match(await cards.nth(0).innerText(), /Servidores[\s\S]*1 servidor · 1 com serviço de SPAM/);
   assert.match(await cards.nth(1).innerText(), /Retenção do histórico/);
   assert.equal(await page.getByRole('button', { name: 'Configurar Conexão Matrix' }).count(), 0, 'the Matrix modal is gone: it lives inside each server');
   assert.equal(await page.getByRole('button', { name: 'Configurar Servidor WHM' }).count(), 0, 'one Servidores card replaces the two old ones');
@@ -376,12 +377,19 @@ try {
   await page.getByRole('dialog', { name: 'Servidores' }).waitFor();
   const serverList = page.getByRole('list', { name: 'Servidores cadastrados' });
   await serverList.getByText('Servidor Principal').waitFor();
-  await serverList.getByText(/cPanel \(WHM\) · root@srv.example.com · 120 domínios · Matrix: ops@example.com/).waitFor();
+  await serverList.getByText(/cPanel \(WHM\) · root@srv.example.com · 120 domínios · serviço de SPAM: SPFBL \(ops@example.com\)/).waitFor();
   assert.equal(await serverList.getByRole('button', { name: 'Sincronizar domínios de Servidor Principal' }).count(), 1, 'the list has the sync-domains button');
   await page.getByRole('button', { name: 'Adicionar servidor', exact: true }).click();
   const addDialog = page.getByRole('dialog', { name: 'Adicionar servidor' });
   await addDialog.waitFor();
   assert.deepEqual(await addDialog.getByLabel('Tipo de servidor').locator('option').allInnerTexts(), ['cPanel (WHM)'], 'the type select starts with cPanel');
+  // the spam service is off by default: its fields appear when it is turned on, with the (single) homologated provider
+  const spamSwitch = addDialog.getByRole('switch', { name: /Ativar serviço de SPAM/ });
+  assert.equal(await spamSwitch.isChecked(), false, 'a new server has no spam service');
+  assert.equal(await addDialog.getByLabel(/^Chave de acesso do Matrix/).count(), 0, 'the provider fields are hidden while it is off');
+  await addDialog.getByText(/os e-mails recebidos vêm dos registros do cPanel/).waitFor();
+  await spamSwitch.check();
+  assert.deepEqual(await addDialog.getByLabel('Provedor').locator('option').allInnerTexts(), ['SPFBL (Matrix)'], 'only the homologated provider');
   for (const label of [/^Nome do servidor/, /^Tipo de servidor/, /^Endereço \(hostname\)/, /^Usuário$/, /^Token/, /^Usuário Matrix/, /^Chave de acesso do Matrix/]) await addDialog.getByLabel(label).waitFor();
   await shot('server-dialog-1280');
   // each credential has its own validation button; nothing is saved by validating
@@ -412,7 +420,8 @@ try {
   await addDialog.waitFor({ state: 'detached' });
   await serverList.getByText('Servidor Filial').waitFor();
   const created = state.calls.filter((c) => c.method === 'POST' && c.api === '/spfbl/whm-servers').at(-1).body;
-  assert.deepEqual(Object.keys(created).sort(), ['_reauth_token', 'host', 'kind', 'matrix_password', 'matrix_user', 'name', 'token', 'whm_user'], 'one record carries the WHM and the Matrix data');
+  assert.deepEqual(Object.keys(created).sort(), ['_reauth_token', 'host', 'kind', 'matrix_password', 'matrix_user', 'name', 'spam_enabled', 'spam_provider', 'token', 'whm_user'], 'one record carries the WHM, the spam service and the provider data');
+  assert.deepEqual([created.spam_enabled, created.spam_provider], [true, 'spfbl']);
   assert.equal(created.kind, 'cpanel'); assert.equal((await reauthSeen()).at(-1).purpose, 'spfbl_settings');
   // a duplicate name is refused by the server and explained
   await page.getByRole('button', { name: 'Adicionar servidor', exact: true }).click();

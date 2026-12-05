@@ -45,7 +45,19 @@ async function run() {
   assert.deepEqual([ok.type, ok.event, ok.sender, ok.recipient, ok.result.label, ok.sent_at], ['success', 'Entrega', 'financeiro@exemplo.test', 'cliente@destino.example', 'Enviado', new Date(sec(61) * 1000).toISOString()]);
   assert.equal(sent.normalizeRecord(record({ email: 'root@srv.example', sender: 'root' })).sender, 'root@srv.example', 'the address comes from "email" when "sender" is just a local user');
   assert.equal(sent.normalizeRecord(record({ email: '', sender: 'root' })).sender, 'root');
-  assert.equal(sent.normalizeRecord(record({ type: 'rejected' })), null, 'mail refused on arrival is not mail sent');
+  // ---------- direction: sent mail and mail that arrived (the cPanel records both) ----------
+  assert.equal(ok.direction, 'out'); assert.equal(sent.normalizeRecord(record({ user: 'exemplo01' })).direction, 'out');
+  const arrived = sent.normalizeRecord(record({ user: '-remote-', domain: '', email: 'cliente@destino.example', sender: 'cliente@destino.example', recipient: 'financeiro@exemplo.test', deliveredto: 'financeiro@exemplo.test', transport_is_remote: 0 }));
+  assert.deepEqual([arrived.direction, arrived.event, arrived.sender_domain, arrived.result.label], ['in', 'Recebido', 'exemplo.test', 'Recebido'], 'an arrival belongs to the RECIPIENT domain and reads as received');
+  const turnedAway = sent.normalizeRecord(record({ type: 'rejected', user: '-remote-', domain: '', recipient: 'nobody@exemplo.test', message: '550 5.1.1 Unknown user' }));
+  assert.deepEqual([turnedAway.direction, turnedAway.event, turnedAway.sender_domain, turnedAway.result.label, turnedAway.result.tone, turnedAway.result.code], ['in', 'Recusado na chegada', 'exemplo.test', 'Recusado: destinatário inexistente', 'danger', '550 5.1.1'], 'a refusal on arrival is kept (it was dropped before)');
+  assert.equal(sent.normalizeRecord(record({ type: 'rejected', user: '-remote-', recipient: 'x@exemplo.test', message: '554 5.7.1 Service unavailable; Client host [203.0.113.5] blocked using zen.spamhaus.org' })).result.label, 'Recusado: IP em lista de bloqueio');
+  const ci = (type, message) => sent.classifyInbound(type, message);
+  assert.deepEqual([ci('rejected', 'SPF check failed').label, ci('rejected', 'relay not permitted').label, ci('rejected', 'message looks like spam').label, ci('defer', 'Greylisted, try again later').label, ci('defer', 'odd').label, ci('rejected', '550 odd').label, ci('rejected', '').label],
+    ['Recusado: falha de SPF, DKIM ou DMARC', 'Recusado: relay não permitido', 'Recusado: conteúdo suspeito', 'Adiado: greylist (tentará de novo)', 'Adiado na chegada', 'Recusado na chegada (550)', 'Recusado na chegada']);
+  assert.equal(sent.normalizeRecord(record({ user: 'exemplo01', _kind: 'received' })), null, 'internal mail (a local account to a local mailbox) is neither sent nor received');
+  assert.equal(sent.normalizeRecord(record({ user: '-remote-', _kind: 'received', domain: '' })).direction, 'in');
+  assert.equal(sent.parseFilters({ status: 'refused' }).status, 'refused');
   assert.equal(sent.normalizeRecord(record({ sendunixtime: '', actionunixtime: '' })), null); assert.equal(sent.normalizeRecord(null), null);
   assert.equal(sent.normalizeRecord(record({ sendunixtime: sec(61) })).sent_unix, sec(61), 'numbers and strings both work');
   assert.equal(sent.normalizeRecord(record({ spamscore: '' })).detail.spamscore, undefined, 'empty values are not shown');
@@ -93,6 +105,16 @@ async function run() {
     await assert.rejects(whm().emailTrack(bad), WhmError, JSON.stringify(bad));
     assert.equal(paths.length, 0, 'an invalid request never reaches the server');
   }
+  // arrivals: a third call (local transport, sent time), only when asked; its lines are tagged with the call they came from
+  const inboundPaths = []; const inboundTransport = async (call) => { inboundPaths.push(call.path); return { status: 200, body: JSON.stringify({ metadata: { result: 1 }, data: { records: [record({ user: '-remote-' })] } }) }; };
+  const inboundClient = whm({}, { transport: inboundTransport });
+  const withInbound = await inboundClient.emailTrack({ sinceUnix: 1000, untilUnix: 2000, inbound: true });
+  assert.equal(inboundPaths.length, 3, 'delivered, problems and received');
+  assert.ok(inboundPaths[2].startsWith('/json-api/emailtrack_search?api.version=1&success=1&defer=0&failure=0&inprogress=0&deliverytype=local&max_results_by_type=0') && inboundPaths[2].includes('api.filter.a.field=sendunixtime'), 'arrivals: delivered to a local mailbox, by the time they were sent');
+  assert.deepEqual(withInbound.records.map((r) => r._kind), ['delivered', 'problems', 'received'], 'each line says which call it came from');
+  assert.deepEqual(withInbound.stats.map((st) => st.kind), ['delivered', 'problems', 'received']);
+  inboundPaths.length = 0; await inboundClient.emailTrack({ sinceUnix: 1000, untilUnix: 2000 });
+  assert.equal(inboundPaths.length, 2, 'without inbound only the two calls of sent mail');
   const noRecords = whm({}, { transport: async () => ({ status: 200, body: JSON.stringify({ metadata: { result: 1 }, data: {} }) }) });
   await assert.rejects(noRecords.emailTrack({ sinceUnix: 1, untilUnix: 2 }), { code: 'WHM_FORMAT' });
   await assert.rejects(whm().call('addpkg'), { code: 'WHM_FUNCTION_FORBIDDEN' });

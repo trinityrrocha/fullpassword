@@ -14,12 +14,12 @@ const upsert = async (serverId, input, queryable = db) => {
     const slice = records.slice(from, from + 500);
     const col = (pick) => slice.map(pick);
     const result = await queryable.query(
-      `INSERT INTO spfbl_sent_records (server_id, record_key, event_type, sent_at, action_at, sender_domain, sender, recipient, delivered_to, detail)
-       SELECT $1, t.key, t.type, to_timestamp(t.sent), to_timestamp(t.action), t.domain, t.sender, t.recipient, t.delivered, t.detail::jsonb
-         FROM unnest($2::text[], $3::text[], $4::bigint[], $5::bigint[], $6::text[], $7::text[], $8::text[], $9::text[], $10::text[])
-           AS t(key, type, sent, action, domain, sender, recipient, delivered, detail)
+      `INSERT INTO spfbl_sent_records (server_id, record_key, event_type, sent_at, action_at, sender_domain, sender, recipient, delivered_to, detail, direction)
+       SELECT $1, t.key, t.type, to_timestamp(t.sent), to_timestamp(t.action), t.domain, t.sender, t.recipient, t.delivered, t.detail::jsonb, t.direction
+         FROM unnest($2::text[], $3::text[], $4::bigint[], $5::bigint[], $6::text[], $7::text[], $8::text[], $9::text[], $10::text[], $11::text[])
+           AS t(key, type, sent, action, domain, sender, recipient, delivered, detail, direction)
        ON CONFLICT (server_id, record_key) DO UPDATE SET detail = EXCLUDED.detail, collected_at = CURRENT_TIMESTAMP`,
-      [serverId, col(keyOf), col((r) => r.type), col((r) => r.sent_unix), col((r) => r.action_unix), col((r) => r.sender_domain), col((r) => r.sender), col((r) => r.recipient), col((r) => r.delivered_to), col((r) => JSON.stringify(r.detail || {}))]);
+      [serverId, col(keyOf), col((r) => r.type), col((r) => r.sent_unix), col((r) => r.action_unix), col((r) => r.sender_domain), col((r) => r.sender), col((r) => r.recipient), col((r) => r.delivered_to), col((r) => JSON.stringify(r.detail || {})), col((r) => (r.direction === 'in' ? 'in' : 'out'))]);
     stored += result.rowCount;
   }
   return stored;
@@ -29,9 +29,10 @@ const escapeLike = (value) => value.replace(/[\\%_]/g, '\\$&');
 
 // Reads one page. `domains` is null for "everything the servers hold" (Super Admin), else the domains the caller may see. A record counts in
 // the period when it was sent or last attempted inside it.
-const search = async ({ serverIds = null, domains = null, sinceUnix, types = null, q = '', by = 'any', page = 1, pageSize = 20 }, queryable = db) => {
+const search = async ({ serverIds = null, direction = 'out', domains = null, sinceUnix, types = null, q = '', by = 'any', page = 1, pageSize = 20 }, queryable = db) => {
   const params = [sinceUnix];
   const base = ['(r.sent_at >= to_timestamp($1) OR r.action_at >= to_timestamp($1))'];
+  params.push(direction === 'in' ? 'in' : 'out'); base.push(`r.direction = $${params.length}`);
   if (serverIds) { params.push(serverIds); base.push(`r.server_id = ANY($${params.length}::uuid[])`); }
   if (domains) { params.push(domains); base.push(`r.sender_domain = ANY($${params.length}::text[])`); }
   const filtered = [...base];
@@ -48,7 +49,7 @@ const search = async ({ serverIds = null, domains = null, sinceUnix, types = nul
   const pages = Math.max(1, Math.ceil(counts.filtered / pageSize));
   const current = Math.min(pages, Math.max(1, page));
   const rows = (await queryable.query(
-    `SELECT r.record_key, r.event_type, r.sent_at, r.action_at, r.sender_domain, r.sender, r.recipient, r.delivered_to, r.detail, s.name AS server_name
+    `SELECT r.record_key, r.event_type, r.direction, r.sent_at, r.action_at, r.sender_domain, r.sender, r.recipient, r.delivered_to, r.detail, s.name AS server_name
        FROM spfbl_sent_records r JOIN spfbl_whm_servers s ON s.id = r.server_id WHERE ${filtered.join(' AND ')}
       ORDER BY r.sent_at DESC, r.record_key DESC LIMIT ${Number(pageSize)} OFFSET ${(current - 1) * pageSize}`, params)).rows;
   return { rows, period: counts.period, filtered: counts.filtered, page: current, pages };

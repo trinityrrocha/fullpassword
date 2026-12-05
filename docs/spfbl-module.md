@@ -152,6 +152,28 @@ decisões sobrevivem à exclusão do usuário (`actor_id` fica nulo).
 - **Layout e datas.** Tabelas minimalistas, uma linha por registro (texto longo é cortado com a dica completa ao passar o mouse). Datas
   curtas **dd/mm/aa** em todo o sistema (os campos de data nativos seguem o idioma do navegador).
 
+## Serviço de SPAM por servidor e recebidos pelo cPanel
+
+Na interface o módulo se chama **Mail Report**. No cadastro de cada servidor há o bloco **Serviço de SPAM** (migration
+`45_mail_report_spam_service_and_direction.sql`): uma chave *Ativar serviço de SPAM* e, ligada, o **provedor** (lista de provedores homologados; hoje só o
+**SPFBL**, com o usuário e a chave de acesso do Matrix, e outros virão no futuro). As credenciais do provedor ficam salvas quando o serviço é desligado e voltam a
+valer ao ligar de novo; *Remover a conexão* as apaga e desliga o serviço. Um servidor criado ou atualizado com a conexão Matrix já começa com o serviço ligado
+(servidores existentes com conexão foram migrados como ligados).
+
+- **Com o serviço de SPAM ligado**: os recebidos vêm do provedor (o histórico do Matrix, com a análise dele e as ações de liberar e bloquear).
+- **Sem o serviço**: os recebidos vêm dos **registros do cPanel/WHM** (`emailtrack_search`, a mesma função e o mesmo token dos enviados, sem permissão nova),
+  somente leitura: aceitos (`success` da conta `-remote-`, entregues em caixa local), adiados na chegada e **recusados na chegada** (`rejected`), com
+  o motivo traduzido por heurística (IP em lista de bloqueio, falha de SPF/DKIM/DMARC, destinatário inexistente, relay não permitido, conteúdo suspeito, greylist,
+  limite de conexões; **não validado com amostras reais**). Não há categorias do SPFBL, assunto nem ações de liberar e bloquear.
+- **Direção**: cada linha do cPanel é de *saída* (`out`) ou de *entrada* (`in`; conta `-remote-` ou recusa na chegada). A aba *Enviados* mostra só as saídas
+  (antes, as entradas entregues apareciam ali como se fossem envios do domínio do remetente externo; a migration reclassifica as já gravadas). O domínio que
+  decide quem vê uma linha é o do remetente nas saídas e o do **destinatário** nas entradas. Mensagens internas (conta local para caixa local) não são nem uma
+  coisa nem outra e não são gravadas.
+- **Coleta**: a mesma dos enviados (bloco *cPanel* do modal *Retenção do histórico*: intervalo e janela do dia). A chamada extra de entradas (`deliverytype=local`)
+  só é feita para servidores **sem** serviço de SPAM; com o serviço ligado, as entradas do cPanel não são gravadas (a fonte é o provedor).
+- **Tela**: *Histórico → Recebidos* escolhe a fonte pelos domínios da pessoa: só provedor, a tela de sempre; só cPanel, a lista do cPanel com um aviso de que é somente
+  leitura; os dois, um seletor *Fonte* (SPFBL | cPanel). Rotas: `GET /api/spfbl/received-mail` (mesmos filtros dos enviados) e `GET /api/spfbl/receive-sources`.
+
 ## Chave de acesso do Matrix
 
 O Matrix deixou de aceitar usuário e senha na API: toda consulta usa uma **chave de acesso** (`spfbl_<id>_<segredo>`, 58 caracteres), criada em
@@ -159,7 +181,7 @@ O Matrix deixou de aceitar usuário e senha na API: toda consulta usa uma **chav
 (até 10 chaves por conta; uma chave sem uso por 180 dias é revogada). No FullPassword, cada servidor guarda a sua chave **cifrada** (o campo que
 antes guardava a senha) e a envia só no cabeçalho `Authorization`. Ao atualizar, uma conexão que ainda tem a senha antiga **não chama o Matrix**
 (cada chamada inválida contaria como falha de login do IP e levaria a um bloqueio): a coleta e a consulta avisam que falta uma chave
-(`MATRIX_KEY_REQUIRED`). Crie uma chave e salve-a em Configurações do SPFBL Report → Servidores → editar o servidor → *Chave de acesso do Matrix*.
+(`MATRIX_KEY_REQUIRED`). Crie uma chave e salve-a em Configurações do Mail Report → Servidores → editar o servidor → *Chave de acesso do Matrix*.
 
 Erros de chave que o Matrix devolve (HTTP 200 com um `result` próprio) viram mensagens claras: `INVALID_KEY` e `EXPIRED` (chave não reconhecida),
 `KEY_REVOKED`, `KEY_IN_URL` e `KEY_HTTPS` (revogada; o motivo, como "180 dias sem uso", aparece quando o Matrix informa) e `BANNED` (IP bloqueado

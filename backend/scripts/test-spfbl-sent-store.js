@@ -46,6 +46,15 @@ async function run() {
     await pg.query("INSERT INTO spfbl_whm_servers (id, name, host, whm_user, encrypted_token) VALUES ($1, $2, $3, 'root', 'x')", [id, name, host]);
   }
   await pg.query("UPDATE spfbl_settings SET modules = modules WHERE false").catch(() => {});
+  // migration 45: the spam service per server and the direction of each line; arrivals stored by an earlier version (as if sent) become arrivals
+  const migration45 = read('database/migrations/45_mail_report_spam_service_and_direction.sql');
+  assert.equal((await pg.query('SELECT spam_enabled FROM spfbl_whm_servers WHERE id = $1', [S1])).rows[0].spam_enabled, false, 'a server with no provider connection starts with the service off');
+  await pg.query("INSERT INTO spfbl_sent_records (server_id, record_key, event_type, sent_at, action_at, sender_domain, sender, recipient, detail, direction) VALUES ($1, $2, 'success', now(), now(), 'gmail.com', 'x@gmail.com', 'y@exemplo.test', '{\"user\":\"-remote-\"}'::jsonb, 'out'), ($1, $3, 'success', now(), now(), 'exemplo.test', 'a@exemplo.test', 'b@destino.example', '{\"user\":\"exemplo01\"}'::jsonb, 'out')", [S1, 'a'.repeat(64), 'b'.repeat(64)]);
+  await pg.exec(migration45); await pg.exec(migration45);
+  assert.deepEqual((await pg.query('SELECT direction FROM spfbl_sent_records ORDER BY record_key')).rows.map((r) => r.direction), ['in', 'out'], 'only the arrival changed direction');
+  await assert.rejects(pg.query("UPDATE spfbl_sent_records SET direction = 'x'"), /./); await assert.rejects(pg.query("UPDATE spfbl_whm_servers SET spam_provider = 'other'"), /./, 'only homologated providers');
+  await pg.query('DELETE FROM spfbl_sent_records');
+  for (const statement of SPFBL_SENT_STATEMENTS) await pg.query(statement);
 
   // ---------- settings: 15 and 30 minutes, kept in step with the older column in hours ----------
   assert.deepEqual((await settings.get()).interval_options, [5, 10, 15, 30, 60, 120, 180]);
@@ -191,6 +200,29 @@ async function run() {
   const second = make({ createClient: () => ({ emailTrack: async (args) => { asked.push(args); return { records: [], truncated: false, stats: [] }; } }) });
   const resumedFrom = (await store.getState(S1)).through; asked.length = 0; await second.collect(S1);
   assert.ok(asked[0].sinceUnix >= resumedFrom - 7200 && asked.length < 10, 'the next run resumes from where it stopped');
+
+  // ---------- arrivals from the cPanel records: kept only for a server without a spam service, and read from the recipient's side ----------
+  await pg.query('DELETE FROM spfbl_sent_records'); await pg.query('UPDATE spfbl_whm_servers SET sent_collected_through = $2 WHERE id = $1', [S1, new Date(Date.now() - 1000).toISOString()]);
+  clock = Date.now();
+  const arrivalRecords = [raw(5), raw(6, { user: '-remote-', domain: '', email: 'c@destino.example', sender: 'c@destino.example', recipient: 'fin@exemplo.test', msgid: 'in1', transport_is_remote: 0 }),
+    raw(7, { type: 'rejected', user: '-remote-', domain: '', email: 'spam@lixo.example', sender: 'spam@lixo.example', recipient: 'nobody@exemplo.test', msgid: 'in2', message: '550 5.1.1 Unknown user' })];
+  const inboundAsked = [];
+  const inboundMake = (flag) => make({ inboundFor: async () => flag, createClient: () => ({ emailTrack: async (args) => { inboundAsked.push(args.inbound); return { records: arrivalRecords.map((r) => ({ ...r, sendunixtime: String(Math.floor(clock / 1000) - 30), actionunixtime: String(Math.floor(clock / 1000) - 30) })), truncated: false, stats: [] }; } }) });
+  await pg.query('UPDATE spfbl_whm_servers SET sent_collected_through = $2 WHERE id = $1', [S1, new Date(clock - 3600 * 1000).toISOString()]);
+  await inboundMake(false).collect(S1);
+  assert.deepEqual([...new Set(inboundAsked)], [false], 'a server with the spam service on does not ask for arrivals');
+  assert.deepEqual((await pg.query("SELECT direction, count(*)::int n FROM spfbl_sent_records GROUP BY 1 ORDER BY 1")).rows.map((r) => [r.direction, r.n]), [['out', 1]], 'the provider is the source of arrivals: they are not stored');
+  await pg.query('DELETE FROM spfbl_sent_records'); await pg.query('UPDATE spfbl_whm_servers SET sent_collected_through = $2 WHERE id = $1', [S1, new Date(clock - 3600 * 1000).toISOString()]);
+  const cpanelSide = inboundMake(true);
+  await cpanelSide.collect(S1);
+  assert.ok(inboundAsked.includes(true), 'a server without the spam service asks for arrivals');
+  const outList = await cpanelSide.search({ domain: 'exemplo.test', scope: ['exemplo.test'], admin: false, query: { period: '24h' } });
+  assert.deepEqual([outList.direction, outList.rows.map((r) => r.detail.msgid)], ['out', ['m5']], 'the sent list holds only what left');
+  const inList = await cpanelSide.search({ domain: 'exemplo.test', scope: ['exemplo.test'], admin: false, query: { period: '24h' }, direction: 'in' });
+  assert.deepEqual([inList.direction, inList.rows.map((r) => r.detail.msgid).sort(), inList.rows.every((r) => r.direction === 'in')], ['in', ['in1', 'in2'], true], 'the received list holds the arrivals of the recipient domain, refused ones included');
+  assert.deepEqual(inList.rows.map((r) => r.result.label).sort(), ['Recebido', 'Recusado: destinatário inexistente']);
+  assert.deepEqual((await cpanelSide.search({ domain: 'exemplo.test', scope: ['exemplo.test'], admin: false, query: { status: 'refused' }, direction: 'in' })).rows.map((r) => r.detail.msgid), ['in2'], 'the filter of refused arrivals');
+  assert.equal((await cpanelSide.search({ domain: 'lixo.example', scope: ['exemplo.test'], admin: true, query: {}, direction: 'in' })).rows.length, 0, 'the sender of an arrival is not the domain it belongs to');
 
   // ---------- retention ----------
   await pg.query('DELETE FROM spfbl_sent_records');
