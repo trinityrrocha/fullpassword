@@ -73,27 +73,27 @@ const buildDigest = ({ data, manual = false }) => {
   const hasMailreport = data.includeMailreport !== false;
   const nothing = hasMailreport && failures.total === 0 && blocked.total === 0 && alertCount(reputation) === 0;
   const tiles = hasMailreport ? tileGrid([
-    { icon: ICONS.failed, label: 'Envios com falha', value: failures.total, color: COLORS.failed, note: failures.deferred > 0 ? `${number(failures.deferred)} adiado(s)` : '' },
+    { icon: ICONS.failed, label: 'Erros de envio', value: failures.total, color: COLORS.failed, note: failures.total > 0 ? `${number(failures.groups ?? failures.items.length)} remetente(s) → destinatário(s)` : '' },
     { icon: ICONS.blocked, label: 'Bloqueados com remetente possivelmente válido', value: blocked.total, color: COLORS.blocked }
   ]) : '';
-  const failureRows = failures.items.slice(0, MAX_ROWS).map((i) => [escapeHtml(stamp(i.at)), escapeHtml(oneLine(i.sender)), escapeHtml(oneLine(i.recipient)), `${ICONS.failed} ${escapeHtml(i.cause)}`]);
+  const failureRows = failures.items.slice(0, MAX_ROWS).map((i) => [`${escapeHtml(oneLine(i.sender))}<br>&rarr; ${escapeHtml(oneLine(i.recipient))}`, `${ICONS.failed} ${escapeHtml(i.cause)}`, `<strong>${escapeHtml(number(i.count))}</strong>`, escapeHtml(stamp(i.at))]);
   const blockedRows = blocked.items.slice(0, MAX_ROWS).map((i) => [escapeHtml(stamp(i.at)), escapeHtml(oneLine(i.sender)), escapeHtml(oneLine(i.recipient)), `${CATEGORY_ICON[i.category] || ICONS.blocked} ${escapeHtml(CATEGORY_LABEL[i.category] || 'Bloqueado')}`]);
   const body = [
     hasMailreport ? `<tr><td style="padding:10px 20px 0 20px;">${tiles}</td></tr>` : '',
-    hasMailreport ? section(`${ICONS.failed} Falhas no envio`, failureRows.length ? `${table(['Quando', 'Remetente', 'Destinatário', 'Motivo'], failureRows)}${failures.total > failureRows.length ? `<div style="font-size:12px;color:${COLORS.muted};padding-top:6px;">Mostrando ${failureRows.length} de ${number(failures.total)} falhas.</div>` : ''}` : emptyNote('Nenhuma falha de envio no período.')) : '',
+    hasMailreport ? section(`${ICONS.failed} Falhas no envio`, failureRows.length ? `${table(['Remetente → Destinatário', 'Motivo', 'Erros', 'Última'], failureRows)}${(failures.groups ?? failures.items.length) > failureRows.length ? `<div style="font-size:12px;color:${COLORS.muted};padding-top:6px;">Mostrando ${failureRows.length} de ${number(failures.groups ?? failures.items.length)} combinações de remetente e destinatário (${number(failures.total)} erros no total${failures.truncated ? '; a leitura foi limitada' : ''}).</div>` : ''}` : emptyNote('Nenhuma falha de envio no período.')) : '',
     hasMailreport ? section(`${ICONS.blocked} Bloqueados que podem ser válidos`, `${blockedRows.length ? `${table(['Quando', 'Remetente', 'Destinatário', 'Situação'], blockedRows)}${blocked.total > blockedRows.length ? `<div style="font-size:12px;color:${COLORS.muted};padding-top:6px;">Mostrando ${blockedRows.length} de ${number(blocked.total)}${blocked.truncated ? ' (a leitura foi limitada)' : ''}.</div>` : ''}` : emptyNote('Nenhum bloqueio de remetente possivelmente válido no período.')}<div style="font-size:11px;color:${COLORS.muted};padding-top:6px;">Entram aqui só caixas de pessoas ou departamentos de provedores conhecidos (Gmail, Outlook, Yahoo, UOL, Terra…) ou do domínio principal de uma empresa (.com.br, .com, .net, .org…). Disparos em massa, bounces e endereços automáticos ficam de fora. Se algum for legítimo, solicite a revisão no Mail Report.</div>`) : '',
     reputationHtml(reputation)
   ].join('\n');
   const subjectParts = [];
-  if (hasMailreport) subjectParts.push(`${number(failures.total)} falha(s) de envio`, `${number(blocked.total)} bloqueio(s) a revisar`);
+  if (hasMailreport) subjectParts.push(`${number(failures.total)} erro(s) de envio`, `${number(blocked.total)} bloqueio(s) a revisar`);
   if (alertCount(reputation)) subjectParts.push(`${alertCount(reputation)} domínio(s) com alerta de reputação`);
   const subject = `${manual ? '[Envio manual] ' : ''}Mailreport: ${subjectParts.length ? subjectParts.join(' · ') : 'sem ocorrências'}`;
   const html = shell({ title: 'Resumo do Mailreport', subtitle: periodLabel(period), body: nothing ? `${section('Tudo certo', emptyNote('Nenhuma ocorrência no período.'))}\n${reputationHtml(reputation)}` : body, footer: footerFor('/mailreport') });
   const text = [
     'RESUMO DO MAILREPORT', periodLabel(period), '',
     ...(hasMailreport ? [
-      `FALHAS NO ENVIO: ${failures.total}${failures.deferred ? ` (+${failures.deferred} adiado(s))` : ''}`,
-      ...failures.items.slice(0, MAX_ROWS).map((i) => `- ${stamp(i.at)} | ${oneLine(i.sender)} -> ${oneLine(i.recipient)} | ${i.cause}`),
+      `ERROS DE ENVIO: ${failures.total} em ${failures.groups ?? failures.items.length} combinação(ões) de remetente e destinatário`,
+      ...failures.items.slice(0, MAX_ROWS).map((i) => `- ${oneLine(i.sender)} -> ${oneLine(i.recipient)} | ${i.cause} | ${i.count} erro(s) | última: ${stamp(i.at)}`),
       '', `BLOQUEADOS COM REMETENTE POSSIVELMENTE VÁLIDO: ${blocked.total}`,
       ...blocked.items.slice(0, MAX_ROWS).map((i) => `- ${stamp(i.at)} | ${oneLine(i.sender)} -> ${oneLine(i.recipient)} | ${CATEGORY_LABEL[i.category] || 'Bloqueado'}`)
     ] : []),
@@ -132,7 +132,7 @@ const buildWeekly = ({ data, manual = false }) => {
     'RESUMO', `E-mails maliciosos bloqueados: ${totals.blocked}`, `  Segurança (vírus e conteúdo perigoso): ${totals.seguranca}`, `  Banimento: ${totals.banimento}`, `  Inexistência: ${totals.inexistencia}`,
     `E-mails enviados com sucesso: ${totals.sent}`, `E-mails enviados com falha: ${totals.failed}`, `E-mails adiados: ${totals.deferred}`, successPct === null ? '' : `Taxa de entrega: ${String(successPct).replace('.', ',')}%`,
     '', 'MOTIVOS DE FALHA', ...(causes.length ? causes.map((c) => `  ${c.n}\t${c.label}`) : ['  Nenhuma falha no período.']),
-    ...(data.failureItems?.length ? ['', 'FALHAS NO ENVIO (mais recentes)', ...data.failureItems.map((i) => `  ${stamp(i.at)} | ${oneLine(i.sender, 120)} -> ${oneLine(i.recipient, 120)} | ${i.cause}`)] : []),
+    ...(data.failureItems?.length ? ['', 'ERROS DE ENVIO POR REMETENTE E DESTINATÁRIO', ...data.failureItems.map((i) => `  ${oneLine(i.sender, 120)} -> ${oneLine(i.recipient, 120)} | ${i.cause} | ${i.count} erro(s) | última: ${stamp(i.at)}`)] : []),
     ...(data.blockedItems?.length ? ['', 'BLOQUEADOS COM REMETENTE POSSIVELMENTE VÁLIDO (mais recentes)', ...data.blockedItems.map((i) => `  ${stamp(i.at)} | ${oneLine(i.sender, 120)} -> ${oneLine(i.recipient, 120)} | ${CATEGORY_LABEL[i.category] || 'Bloqueado'}`)] : []),
     ...reputationText(reputation)
   ].filter((line) => line !== null && line !== undefined);

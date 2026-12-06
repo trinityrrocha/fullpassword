@@ -108,10 +108,28 @@ const createService = ({ queryable = db, send = emailService.sendEmail, now = Da
     `SELECT count(*) FILTER (WHERE event_type = 'success')::int AS sent, count(*) FILTER (WHERE event_type = 'failure')::int AS failed,
             count(*) FILTER (WHERE event_type = 'defer')::int AS deferred
        FROM spfbl_sent_records WHERE direction = 'out' AND sender_domain = ANY($1::text[]) AND sent_at >= $2 AND sent_at < $3`, [domains, since, until])).rows[0];
+  // A deferral ("Servidor de destino não respondeu") did not reach the recipient either, so it is reported with the failures.
   const failureRows = async (domains, since, until, limit) => (await queryable.query(
     `SELECT sent_at, sender, recipient, event_type, detail FROM spfbl_sent_records
-      WHERE direction = 'out' AND event_type = 'failure' AND sender_domain = ANY($1::text[]) AND sent_at >= $2 AND sent_at < $3 ORDER BY sent_at DESC LIMIT $4`,
+      WHERE direction = 'out' AND event_type IN ('failure', 'defer') AND sender_domain = ANY($1::text[]) AND sent_at >= $2 AND sent_at < $3 ORDER BY sent_at DESC LIMIT $4`,
     [domains, since, until, limit])).rows;
+  // One line per sender and recipient with how many errors it had: thousands of identical rows become a short, readable list.
+  const groupFailures = (rows) => {
+    const groups = new Map();
+    for (const r of rows) {
+      const key = `${String(r.sender || '').trim().toLowerCase()}\u0000${String(r.recipient || '').trim().toLowerCase()}`;
+      let g = groups.get(key);
+      if (!g) { g = { sender: r.sender, recipient: r.recipient, count: 0, at: r.sent_at, causes: new Map() }; groups.set(key, g); }
+      g.count += 1;
+      if (new Date(r.sent_at) > new Date(g.at)) g.at = r.sent_at;
+      const cause = causeOf(r);
+      g.causes.set(cause, (g.causes.get(cause) || 0) + 1);
+    }
+    return [...groups.values()].map((g) => {
+      const causes = [...g.causes.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([label]) => label);
+      return { sender: g.sender, recipient: g.recipient, count: g.count, at: g.at, cause: causes.slice(0, 2).join(' · ') + (causes.length > 2 ? ` · +${causes.length - 2}` : '') };
+    }).sort((a, b) => b.count - a.count || new Date(b.at) - new Date(a.at));
+  };
   const blockedRows = async (domains, since, until) => (await queryable.query(
     `SELECT arrival_at, sender, from_address, recipient, result FROM spfbl_history_records
       WHERE domain = ANY($1::text[]) AND arrival_at >= $2 AND arrival_at < $3 AND UPPER(result) = ANY($4::text[]) ORDER BY arrival_at DESC LIMIT ${READ_LIMIT}`,
@@ -165,8 +183,9 @@ const createService = ({ queryable = db, send = emailService.sendEmail, now = Da
       let blocked = { total: 0, truncated: false, items: [] };
       if (wantMailreport) {
         const counts = await sentCounts(names, since, until);
-        const items = (await failureRows(names, since, until, SAMPLE_LIMIT)).map((r) => ({ at: r.sent_at, sender: r.sender, recipient: r.recipient, cause: causeOf(r) }));
-        failures = { total: counts.failed, deferred: counts.deferred, items };
+        const rows = await failureRows(names, since, until, READ_LIMIT);
+        const groups = groupFailures(rows);
+        failures = { total: counts.failed + counts.deferred, deferred: counts.deferred, groups: groups.length, truncated: rows.length >= READ_LIMIT, items: groups.slice(0, SAMPLE_LIMIT) };
         const valid = await possiblyValid(names, since, until);
         blocked = { total: valid.total, truncated: valid.truncated, items: valid.items };
       }
@@ -174,15 +193,15 @@ const createService = ({ queryable = db, send = emailService.sendEmail, now = Da
     }
     const sent = wantMailreport ? await sentCounts(names, since, until) : { sent: 0, failed: 0, deferred: 0 };
     const cats = wantMailreport ? await blockedCounts(names, since, until) : { banimento: 0, 'segurança': 0, 'inexistência': 0 };
-    const failed = wantMailreport ? await failureRows(names, since, until, 2000) : [];
+    const failed = wantMailreport ? await failureRows(names, since, until, READ_LIMIT) : [];
     const causeCount = new Map();
     for (const r of failed) { const label = causeOf(r); causeCount.set(label, (causeCount.get(label) || 0) + 1); }
     const valid = wantMailreport ? await possiblyValid(names, since, until) : { items: [] };
     const data = {
       period, generatedAt: new Date(now()), domains: names.length,
-      totals: { blocked: cats.banimento + cats['segurança'] + cats['inexistência'], banimento: cats.banimento, seguranca: cats['segurança'], inexistencia: cats['inexistência'], sent: sent.sent, failed: sent.failed, deferred: sent.deferred },
+      totals: { blocked: cats.banimento + cats['segurança'] + cats['inexistência'], banimento: cats.banimento, seguranca: cats['segurança'], inexistencia: cats['inexistência'], sent: sent.sent, failed: sent.failed + sent.deferred, deferred: sent.deferred },
       causes: [...causeCount.entries()].map(([label, n]) => ({ label, n })).sort((a, b) => b.n - a.n || a.label.localeCompare(b.label)).slice(0, 6),
-      failureItems: failed.slice(0, 200).map((r) => ({ at: r.sent_at, sender: r.sender, recipient: r.recipient, cause: causeOf(r) })),
+      failureItems: groupFailures(failed).slice(0, 200),
       blockedItems: valid.all ? valid.all.slice(0, 200).map((r) => ({ at: r.arrival_at, sender: r.sender || r.from_address, recipient: r.recipient, category: CATEGORY_BY_RESULT[String(r.result).toUpperCase()] || null })) : [],
       reputation: rep
     };

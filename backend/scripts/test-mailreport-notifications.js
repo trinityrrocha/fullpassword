@@ -76,6 +76,11 @@ async function run() {
   await sent('5', 'failure', 'b.example.com', '550 5.1.1 user unknown', 3);   // other domain
   await sent('6', 'failure', 'a.example.com', '550 5.1.1 user unknown', 90);  // outside the digest, inside the week
 
+  // 187 deferrals from one sender to one recipient with no known cause ("Servidor de destino não respondeu"), plus one other pair.
+  for (let i = 0; i < 187; i += 1) await pg.query(
+    `INSERT INTO spfbl_sent_records (server_id, record_key, event_type, sent_at, action_at, sender_domain, sender, recipient, detail, direction)
+     VALUES ($1, $2, 'defer', $3, $3, 'a.example.com', 'Filial.Ribas@a.example.com', $4, '{}'::jsonb, 'out')`, [id(20), `d${i}`.padStart(64, '0'), at(4 + (i % 5) / 10), i % 2 ? 'microsoft@powerapps.com' : 'Microsoft@PowerApps.com']);
+
   const mails = []; let failNext = false;
   const send = async (mail) => { if (failNext) throw new Error('smtp down'); mails.push(mail); };
   const query = (sql, params) => pg.query(sql, params);
@@ -104,16 +109,23 @@ async function run() {
   assert.deepEqual([saved.mailreport_enabled, saved.reputation_enabled], [true, false]);
   const aliceUser = (await pg.query('SELECT id, name, email, is_active, is_super_admin FROM users WHERE id = $1', [ALICE])).rows[0];
   const digest = (await service.internals.buildFor(aliceUser, 'digest', { since: at(24), until: new Date(clock) }, { mailreport_enabled: true, reputation_enabled: false })).data;
-  assert.equal(digest.failures.total, 1, 'only the failure of her domain, inside the window');
-  assert.equal(digest.failures.deferred, 1);
-  assert.equal(digest.failures.items[0].cause, 'Email errado ou não existe');
+  assert.equal(digest.failures.total, 189, '2 of the first pair (failure + deferral) and 187 deferrals; other domain and old rows left out');
+  assert.equal(digest.failures.deferred, 188);
+  assert.equal(digest.failures.groups, 2, 'one line per sender and recipient, case-insensitive: 189 rows become 2 lines');
+  assert.deepEqual(digest.failures.items.map((i) => i.count), [187, 2], 'the noisiest pair first, with its count');
+  assert.equal(digest.failures.items[0].cause, 'Servidor de destino não respondeu', 'a deferral without a known cause is the destination not answering');
+  assert.match(digest.failures.items[1].cause, /Email errado ou não existe/);
+  assert.match(digest.failures.items[1].cause, /Adiado/);
   assert.deepEqual(digest.blocked.items.map((i) => [i.sender, i.category]).sort(), [['ana@gmail.com', 'segurança'], ['loja@empresa.com.br', 'banimento'], ['z@inex.com.br', 'inexistência']], 'junk TLD, old and foreign-domain rows are left out');
   const built = buildDigest({ data: digest });
-  assert.match(built.subject, /1 falha\(s\) de envio · 3 bloqueio\(s\) a revisar/);
+  assert.match(built.subject, /189 erro\(s\) de envio · 3 bloqueio\(s\) a revisar/);
+  assert.ok(built.html.includes('Servidor de destino não respondeu') && built.html.includes('<strong>187</strong>'), 'the report shows the cause and the count per pair');
+  assert.equal((built.html.match(/powerapps\.com/gi) || []).length, 1, 'the 187 identical rows appear once');
+  assert.match(built.text, /filial\.ribas@a\.example\.com -> microsoft@powerapps\.com \| Servidor de destino não respondeu \| 187 erro\(s\)/i);
   assert.ok(built.html.includes('💀') && built.html.includes('🚫') && built.html.includes('⚠️'), 'icons of the Mail Report categories');
   assert.ok(!built.html.includes('superaxe') && !built.html.includes('bob@hotmail.com'), 'nothing outside the rule or the scope');
   assert.match(built.text, /ana@gmail\.com/);
-  const hostile = buildDigest({ data: { ...digest, failures: { total: 1, deferred: 0, items: [{ at: new Date(), sender: '<script>alert(1)</script>@x.com', recipient: 'a"b@x.com', cause: '<b>x</b>' }] } } });
+  const hostile = buildDigest({ data: { ...digest, failures: { total: 1, deferred: 0, groups: 1, items: [{ count: 1, at: new Date(), sender: '<script>alert(1)</script>@x.com', recipient: 'a"b@x.com', cause: '<b>x</b>' }] } } });
   assert.ok(!hostile.html.includes('<script>') && !hostile.html.includes('<b>x</b>'), 'values from mail traffic are escaped');
 
   // --- The schedule: due slots are claimed once; the weekly report goes only on its day.
