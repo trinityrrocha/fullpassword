@@ -6,12 +6,13 @@ import AdminSetPasswordDialog from '../components/AdminSetPasswordDialog';
 import FormDialog from '../components/FormDialog';
 import GroupModal from '../components/GroupModal';
 import SpfblUserAccess from '../components/spfbl/SpfblUserAccess';
+import UserNotifications from '../components/spfbl/UserNotifications';
 import DomainManagerUserAccess from '../components/domainManager/DomainManagerUserAccess';
 import { revokeDomainAccess, saveDomainAccess } from '../services/domainManagerService';
 import { EMPTY_DM_ACCESS, canSaveDmAccess } from '../utils/domainManager';
-import { getMenuModules, revokeAccess, saveAccess } from '../services/spfblService';
+import { getMenuModules, revokeAccess, saveAccess, saveUserNotifications } from '../services/spfblService';
 import PaginationBar from '../components/PaginationBar';
-import { EMPTY_SPFBL_ACCESS, canSaveAccess, paginate } from '../utils/spfbl';
+import { EMPTY_NOTIFICATIONS, EMPTY_SPFBL_ACCESS, canSaveAccess, paginate } from '../utils/spfbl';
 import api from '../services/api';
 import { safeLogError } from '../utils/safeLogger';
 import { useAuth } from '../context/AuthContext';
@@ -160,6 +161,8 @@ export default function TeamList() {
   // Domain Manager access (read only) inside the same dialog: same rules, own tab.
   const [dmActive, setDmActive] = useState(false);
   const [dmAccess, setDmAccess] = useState(EMPTY_DM_ACCESS);
+  // E-mail notifications of the account being edited (Mailreport and domain reputation): Super Admin, edit dialog only.
+  const [notif, setNotif] = useState(EMPTY_NOTIFICATIONS);
   const [modalTab, setModalTab] = useState('data');
   const [memberPage, setMemberPage] = useState(1);
   const [memberPageSize, setMemberPageSize] = useState(20);
@@ -178,6 +181,7 @@ export default function TeamList() {
     setEditUser(defaultEditUser);
     setSpfbl(EMPTY_SPFBL_ACCESS);
     setDmAccess(EMPTY_DM_ACCESS);
+    setNotif(EMPTY_NOTIFICATIONS);
     setModalTab('data');
     setDeleteUserConfirmation('');
     setIsGroupModalOpen(false);
@@ -229,9 +233,11 @@ export default function TeamList() {
   const groupView = paginate(groups, groupPage, groupPageSize);
   const showSpfblTab = (editing) => Boolean(user?.is_super_admin && spfblActive && !(editing && editUser.is_super_admin));
   const showDmTab = (editing) => Boolean(user?.is_super_admin && dmActive && !(editing && editUser.is_super_admin));
-  const hasAccessTabs = (editing) => showSpfblTab(editing) || showDmTab(editing);
-  const accessTabs = (editing) => [['data', 'Dados'], ...(showSpfblTab(editing) ? [['spfbl', 'Mailreport']] : []), ...(showDmTab(editing) ? [['dm', 'Domain Manager']] : [])];
-  const resetSpfblDraft = () => { setSpfbl(EMPTY_SPFBL_ACCESS); setDmAccess(EMPTY_DM_ACCESS); setModalTab('data'); };
+  // Notifications need at least one of the two modules on, and exist only for an account that already exists (the edit dialog).
+  const showNotifTab = (editing) => Boolean(editing && user?.is_super_admin && (spfblActive || dmActive));
+  const hasAccessTabs = (editing) => showSpfblTab(editing) || showDmTab(editing) || showNotifTab(editing);
+  const accessTabs = (editing) => [['data', 'Dados'], ...(showSpfblTab(editing) ? [['spfbl', 'Mailreport']] : []), ...(showDmTab(editing) ? [['dm', 'Domain Manager']] : []), ...(showNotifTab(editing) ? [['notifications', 'Notificações']] : [])];
+  const resetSpfblDraft = () => { setSpfbl(EMPTY_SPFBL_ACCESS); setDmAccess(EMPTY_DM_ACCESS); setNotif(EMPTY_NOTIFICATIONS); setModalTab('data'); };
   // Saved AFTER the user itself (it needs the id); a failure here never undoes the user and is reported by name.
   const saveSpfblAccess = async (userId) => {
     if (!spfbl.dirty || !spfbl.loaded) return '';
@@ -254,6 +260,17 @@ export default function TeamList() {
       }
       // Saved: the draft now matches the server, so a retry of the rest of the dialog does not repeat (or fail on) this part.
       setDmAccess((current) => ({ ...current, had: current.enabled, dirty: false }));
+      return '';
+    } catch (error) {
+      return error.response?.data?.error || 'o servidor recusou a alteração';
+    }
+  };
+  // Saved last: the switches depend on the accesses granted just before in the same save. An account being deactivated keeps them untouched.
+  const saveNotifDraft = async (userId, eligible = true) => {
+    if (!eligible || !notif.dirty || !notif.loaded) return '';
+    try {
+      const saved = await saveUserNotifications(userId, { mailreport_enabled: notif.mailreport && notif.canMailreport, reputation_enabled: notif.reputation && notif.canReputation });
+      setNotif((current) => ({ ...current, mailreport: saved.mailreport_enabled, reputation: saved.reputation_enabled, saved: { mailreport: saved.mailreport_enabled, reputation: saved.reputation_enabled }, dirty: false }));
       return '';
     } catch (error) {
       return error.response?.data?.error || 'o servidor recusou a alteração';
@@ -326,9 +343,11 @@ export default function TeamList() {
       await api.put(`/users/${editUser.id}`, payload);
       const accessFailure = await saveSpfblAccess(editUser.id);
       const dmFailure = await saveDmAccessDraft(editUser.id, editUser.is_active);
+      const notifFailure = await saveNotifDraft(editUser.id, editUser.is_active);
       await loadUsers();
       if (accessFailure) { setFormError(`Usuário salvo, mas o acesso ao Mailreport NÃO foi salvo: ${accessFailure}.`); setModalTab('spfbl'); return; }
       if (dmFailure) { setFormError(`Usuário salvo, mas o acesso ao Domain Manager NÃO foi salvo: ${dmFailure}.`); setModalTab('dm'); return; }
+      if (notifFailure) { setFormError(`Usuário salvo, mas as notificações NÃO foram salvas: ${notifFailure}.`); setModalTab('notifications'); return; }
       setNotice('Usuário atualizado com sucesso!');
       setIsEditModalOpen(false);
       setEditUser(defaultEditUser);
@@ -680,6 +699,11 @@ export default function TeamList() {
     {showDmTab(true) && (
       <div role="tabpanel" id="editUser-panel-dm" aria-labelledby="editUser-tab-dm" hidden={modalTab !== 'dm'}>
         <DomainManagerUserAccess userId={editUser.id} eligible={editUser.is_active} reason="Ative a conta do usuário (aba Dados) para dar acesso ao Domain Manager." value={dmAccess} onChange={setDmAccess} />
+      </div>
+    )}
+    {showNotifTab(true) && (
+      <div role="tabpanel" id="editUser-panel-notifications" aria-labelledby="editUser-tab-notifications" hidden={modalTab !== 'notifications'}>
+        <UserNotifications userId={editUser.id} value={notif} onChange={setNotif} />
       </div>
     )}
   </form>

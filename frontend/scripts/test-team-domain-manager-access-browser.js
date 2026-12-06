@@ -68,6 +68,7 @@ try {
     }
     if (url.pathname === '/api/users' && req.method() === 'POST') return json({ id: uid(9), name: body.name }, 201);
     if (url.pathname.startsWith('/api/users/') && req.method() === 'PUT') return json({ ok: true });
+    if (url.pathname.startsWith('/api/spfbl/notifications/users/')) return json({ notifications: { mailreport_enabled: false, reputation_enabled: false, can_mailreport: true, can_reputation: true, active: true } });
     throw new Error(`Unexpected fixture endpoint ${req.method()} ${url.pathname}`);
   });
   const open = async () => { await page.goto(`${origin}/__team`); await page.getByText('Ana Souza').first().waitFor(); };
@@ -125,7 +126,7 @@ try {
 
   // 6. both modules on: both tabs, each with its own panel
   spfblOn = true; await open(); await editAna();
-  assert.deepEqual(await dialog.getByRole('tab').allInnerTexts(), ['Dados', 'Mailreport', 'Domain Manager']);
+  assert.deepEqual(await dialog.getByRole('tab').allInnerTexts(), ['Dados', 'Mailreport', 'Domain Manager', 'Notificações']);
   await dialog.getByRole('tab', { name: TAB }).click();
   assert.equal(await dialog.getByRole('tabpanel', { name: TAB }).isVisible(), true);
   assert.equal(await dialog.getByRole('tabpanel', { name: 'Mailreport' }).isVisible(), false);

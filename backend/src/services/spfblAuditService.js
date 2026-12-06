@@ -23,7 +23,10 @@ const ACTION_LABELS = {
   spfbl_history_settings_updated: 'Retenção do histórico alterada',
   spfbl_whm_server_added: 'Servidor WHM cadastrado',
   spfbl_whm_server_updated: 'Servidor WHM alterado',
-  spfbl_whm_server_removed: 'Servidor WHM removido'
+  spfbl_whm_server_removed: 'Servidor WHM removido',
+  mailreport_notification_settings_updated: 'Horários das notificações alterados',
+  mailreport_notification_prefs_updated: 'Notificações do usuário alteradas',
+  mailreport_notification_sent: 'Relatório enviado manualmente'
 };
 const STATUS_LABELS = { success: 'Sucesso', failed: 'Falha', denied: 'Negado', blocked: 'Bloqueado' };
 const PAGE_SIZES = Object.freeze([20, 40, 100]);

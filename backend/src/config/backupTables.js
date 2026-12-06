@@ -46,7 +46,9 @@ const BACKUP_TABLES = Object.freeze([
   'dm_mail_checks',
   'dm_mail_domain_settings',
   'dm_rbl_checks',
-  'dm_rbl_usage'
+  'dm_rbl_usage',
+  'mailreport_notification_settings',
+  'user_mail_notifications'
 ]);
 
 // Tables added after the first backup format shipped. A backup made before them has no entry for them: restoring it
@@ -74,7 +76,9 @@ const OPTIONAL_BACKUP_TABLES = Object.freeze(new Set([
   'dm_mail_checks',
   'dm_mail_domain_settings',
   'dm_rbl_checks',
-  'dm_rbl_usage'
+  'dm_rbl_usage',
+  'mailreport_notification_settings',
+  'user_mail_notifications'
 ]));
 
 module.exports = { BACKUP_TABLES, OPTIONAL_BACKUP_TABLES };
