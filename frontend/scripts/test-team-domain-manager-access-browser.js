@@ -125,10 +125,10 @@ try {
 
   // 6. both modules on: both tabs, each with its own panel
   spfblOn = true; await open(); await editAna();
-  assert.deepEqual(await dialog.getByRole('tab').allInnerTexts(), ['Dados', 'SPFBL', 'Domain Manager']);
+  assert.deepEqual(await dialog.getByRole('tab').allInnerTexts(), ['Dados', 'Mailreport', 'Domain Manager']);
   await dialog.getByRole('tab', { name: TAB }).click();
   assert.equal(await dialog.getByRole('tabpanel', { name: TAB }).isVisible(), true);
-  assert.equal(await dialog.getByRole('tabpanel', { name: 'SPFBL' }).isVisible(), false);
+  assert.equal(await dialog.getByRole('tabpanel', { name: 'Mailreport' }).isVisible(), false);
   await page.keyboard.press('Escape'); spfblOn = false;
 
   // 7. inactive account: explained, no controls

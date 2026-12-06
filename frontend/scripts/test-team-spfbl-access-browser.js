@@ -70,14 +70,14 @@ try {
 
   // 1. module OFF: no tab at all, in the edit and in the create dialogs
   moduleOn = false; await open(); await editAna();
-  assert.equal(await page.getByRole('tab', { name: 'SPFBL' }).count(), 0, 'no SPFBL tab while the module is off');
+  assert.equal(await page.getByRole('tab', { name: 'Mailreport' }).count(), 0, 'no SPFBL tab while the module is off');
   await page.keyboard.press('Escape');
 
   // 2. module ON, Super Admin: tab exists; the existing grant is loaded; revoking saves AFTER the user, per target
   moduleOn = true; await open(); await editAna();
   const dialog = page.getByRole('dialog', { name: 'Editar Usuário' });
-  await dialog.getByRole('tab', { name: 'SPFBL' }).click();
-  const give = dialog.getByRole('checkbox', { name: /Dar acesso ao SPFBL/ });
+  await dialog.getByRole('tab', { name: 'Mailreport' }).click();
+  const give = dialog.getByRole('checkbox', { name: /Dar acesso ao Mailreport/ });
   await give.waitFor(); assert.equal(await give.isChecked(), true, 'the current grant is shown');
   assert.equal(await dialog.getByRole('radio', { name: /Revisão|Solicitar/ }).count() > 0, true);
   calls.length = 0;
@@ -86,7 +86,7 @@ try {
   assert.equal(calls.some((c) => c.path.startsWith('/api/spfbl/access/')), false, 'an untouched SPFBL tab never calls the access endpoint (no needless reauthentication)');
 
   // 3. change the grant: user first, then the access; invalid selection is blocked on the tab
-  await editAna(); await dialog.getByRole('tab', { name: 'SPFBL' }).click();
+  await editAna(); await dialog.getByRole('tab', { name: 'Mailreport' }).click();
   await dialog.getByRole('checkbox', { name: 'site1.example.com' }).check();
   await dialog.getByRole('radio', { name: /direto/i }).check();
   calls.length = 0;
@@ -96,43 +96,43 @@ try {
   assert.deepEqual(order, ['PUT /api/users/:id', 'PUT /api/spfbl/access/:id'], 'user first, then its access');
   const saved = calls.find((c) => c.path.startsWith('/api/spfbl/access/')).body;
   assert.deepEqual([saved.unlock_mode, saved.domain_ids.length], ['direct', 2]);
-  await editAna(); await dialog.getByRole('tab', { name: 'SPFBL' }).click();
+  await editAna(); await dialog.getByRole('tab', { name: 'Mailreport' }).click();
   await dialog.getByRole('checkbox', { name: 'site0.example.com' }).uncheck(); await dialog.getByRole('checkbox', { name: 'site1.example.com' }).uncheck();
   await dialog.getByRole('button', { name: 'Salvar Alterações' }).click();
   await dialog.getByRole('alert').filter({ hasText: 'Escolha de 1 a 100 domínios' }).waitFor();
-  assert.equal(await dialog.getByRole('tab', { name: 'SPFBL' }).getAttribute('aria-selected'), 'true', 'the error moves the person to the tab that needs fixing');
+  assert.equal(await dialog.getByRole('tab', { name: 'Mailreport' }).getAttribute('aria-selected'), 'true', 'the error moves the person to the tab that needs fixing');
   // switch off -> revoke
-  await dialog.getByRole('checkbox', { name: /Dar acesso ao SPFBL/ }).uncheck();
+  await dialog.getByRole('checkbox', { name: /Dar acesso ao Mailreport/ }).uncheck();
   calls.length = 0;
   await dialog.getByRole('button', { name: 'Salvar Alterações' }).click(); await dialog.waitFor({ state: 'detached' });
   assert.ok(calls.some((c) => c.method === 'DELETE' && c.path === `/api/spfbl/access/${uid(2)}`), 'unchecking and saving revokes');
 
   // 4. access failure after the user was saved is visible, and the dialog stays open on the SPFBL tab
-  await editAna(); await dialog.getByRole('tab', { name: 'SPFBL' }).click();
-  await dialog.getByRole('checkbox', { name: /Dar acesso ao SPFBL/ }).check();
+  await editAna(); await dialog.getByRole('tab', { name: 'Mailreport' }).click();
+  await dialog.getByRole('checkbox', { name: /Dar acesso ao Mailreport/ }).check();
   await dialog.getByRole('checkbox', { name: 'site2.example.com' }).check();
   failAccess = true;
   await dialog.getByRole('button', { name: 'Salvar Alterações' }).click();
-  await dialog.getByRole('alert').filter({ hasText: 'Usuário salvo, mas o acesso ao SPFBL NÃO foi salvo' }).waitFor();
+  await dialog.getByRole('alert').filter({ hasText: 'Usuário salvo, mas o acesso ao Mailreport NÃO foi salvo' }).waitFor();
   failAccess = false; await page.keyboard.press('Escape'); await page.getByRole('button', { name: 'Descartar', exact: true }).last().click();
   await dialog.waitFor({ state: 'detached' });
 
   // 5. inactive account: explained, no controls; Super Admin target: no tab
   await page.getByRole('row', { name: /Inativa Silva/ }).getByRole('button', { name: 'Editar' }).click();
-  await dialog.getByRole('tab', { name: 'SPFBL' }).click();
+  await dialog.getByRole('tab', { name: 'Mailreport' }).click();
   await dialog.getByText('Ative a conta do usuário').waitFor();
-  assert.equal(await dialog.getByRole('checkbox', { name: /Dar acesso ao SPFBL/ }).count(), 0);
+  assert.equal(await dialog.getByRole('checkbox', { name: /Dar acesso ao Mailreport/ }).count(), 0);
   await page.keyboard.press('Escape');
   const superRow = page.getByRole('row', { name: /Super/ }).getByRole('button', { name: 'Editar' });
-  if (await superRow.count()) { await superRow.click(); await dialog.waitFor(); assert.equal(await dialog.getByRole('tab', { name: 'SPFBL' }).count(), 0, 'a Super Admin never gets SPFBL access'); await page.keyboard.press('Escape'); }
+  if (await superRow.count()) { await superRow.click(); await dialog.waitFor(); assert.equal(await dialog.getByRole('tab', { name: 'Mailreport' }).count(), 0, 'a Super Admin never gets SPFBL access'); await page.keyboard.press('Escape'); }
 
   // 6. create: the access goes after POST /users with the new id
   await page.getByRole('button', { name: 'Novo Membro', exact: true }).click();
   const create = page.getByRole('dialog', { name: 'Cadastrar Novo Membro' });
   await create.getByLabel('Nome Completo').fill('Novo Fulano'); await create.getByLabel('E-mail').fill('novo@example.invalid');
   await create.getByLabel('Senha de Acesso').fill('SenhaInicial#2026-ok');
-  await create.getByRole('tab', { name: 'SPFBL' }).click();
-  await create.getByRole('checkbox', { name: /Dar acesso ao SPFBL/ }).check();
+  await create.getByRole('tab', { name: 'Mailreport' }).click();
+  await create.getByRole('checkbox', { name: /Dar acesso ao Mailreport/ }).check();
   await create.getByRole('checkbox', { name: 'site3.example.com' }).check();
   calls.length = 0;
   await create.getByRole('button', { name: 'Salvar Usuário' }).click(); await create.waitFor({ state: 'detached' });
@@ -141,7 +141,7 @@ try {
 
   // 7. an ordinary admin (not Super Admin) never sees the tab
   moduleOn = true; await open('?as=admin'); await page.getByRole('row', { name: /Ana Souza/ }).getByRole('button', { name: 'Editar' }).click();
-  await dialog.waitFor(); assert.equal(await dialog.getByRole('tab', { name: 'SPFBL' }).count(), 0);
+  await dialog.waitFor(); assert.equal(await dialog.getByRole('tab', { name: 'Mailreport' }).count(), 0);
   assert.deepEqual(errors, []);
   console.log(JSON.stringify({ teamSpfblAccess: 'PASS', hiddenWhenModuleOff: true, order: 'user then access', failure: 'visible', create: 'POST then PUT' }));
 } finally {

@@ -230,7 +230,7 @@ export default function TeamList() {
   const showSpfblTab = (editing) => Boolean(user?.is_super_admin && spfblActive && !(editing && editUser.is_super_admin));
   const showDmTab = (editing) => Boolean(user?.is_super_admin && dmActive && !(editing && editUser.is_super_admin));
   const hasAccessTabs = (editing) => showSpfblTab(editing) || showDmTab(editing);
-  const accessTabs = (editing) => [['data', 'Dados'], ...(showSpfblTab(editing) ? [['spfbl', 'SPFBL']] : []), ...(showDmTab(editing) ? [['dm', 'Domain Manager']] : [])];
+  const accessTabs = (editing) => [['data', 'Dados'], ...(showSpfblTab(editing) ? [['spfbl', 'Mailreport']] : []), ...(showDmTab(editing) ? [['dm', 'Domain Manager']] : [])];
   const resetSpfblDraft = () => { setSpfbl(EMPTY_SPFBL_ACCESS); setDmAccess(EMPTY_DM_ACCESS); setModalTab('data'); };
   // Saved AFTER the user itself (it needs the id); a failure here never undoes the user and is reported by name.
   const saveSpfblAccess = async (userId) => {
@@ -280,7 +280,7 @@ export default function TeamList() {
     setFormError('');
     if(!passwordPolicy||newUser.password.length<passwordPolicy.login_min_length){setFormError(passwordPolicy?`A senha deve ter ao menos ${passwordPolicy.login_min_length} caracteres.`:'Aguarde o carregamento da política de senhas.');return;}
     if(!e.currentTarget.checkValidity()){setFormError('Preencha nome e e-mail válidos e os campos obrigatórios.');e.currentTarget.querySelector(':invalid')?.focus();return;}
-    if (spfblDraftInvalid()) { setFormError('Escolha de 1 a 100 domínios para o acesso ao SPFBL.'); setModalTab('spfbl'); return; }
+    if (spfblDraftInvalid()) { setFormError('Escolha de 1 a 100 domínios para o acesso ao Mailreport.'); setModalTab('spfbl'); return; }
     if (dmDraftInvalid()) { setFormError('Escolha de 1 a 100 domínios para o acesso ao Domain Manager.'); setModalTab('dm'); return; }
     savingRef.current=true;setIsSaving(true);
     try {
@@ -291,7 +291,7 @@ export default function TeamList() {
       setIsModalOpen(false);
       setNewUser(defaultNewUser);
       resetSpfblDraft();
-      if (accessFailure) setFormError(`Usuário criado, mas o acesso ao SPFBL NÃO foi salvo (${accessFailure}). Abra "Editar" e tente de novo.`);
+      if (accessFailure) setFormError(`Usuário criado, mas o acesso ao Mailreport NÃO foi salvo (${accessFailure}). Abra "Editar" e tente de novo.`);
       else if (dmFailure) setFormError(`Usuário criado, mas o acesso ao Domain Manager NÃO foi salvo (${dmFailure}). Abra "Editar" e tente de novo.`);
       else setNotice('Usuário criado com sucesso!');
       await loadUsers();
@@ -309,7 +309,7 @@ export default function TeamList() {
     if(savingRef.current || isSaving)return;
     setFormError('');
     if(!e.currentTarget.checkValidity()){setFormError('Preencha nome e e-mail válidos e os campos obrigatórios.');e.currentTarget.querySelector(':invalid')?.focus();return;}
-    if (spfblDraftInvalid(editUser.id)) { setFormError('Escolha de 1 a 100 domínios para o acesso ao SPFBL.'); setModalTab('spfbl'); return; }
+    if (spfblDraftInvalid(editUser.id)) { setFormError('Escolha de 1 a 100 domínios para o acesso ao Mailreport.'); setModalTab('spfbl'); return; }
     if (dmDraftInvalid(editUser.is_active)) { setFormError('Escolha de 1 a 100 domínios para o acesso ao Domain Manager.'); setModalTab('dm'); return; }
     savingRef.current=true;setIsSaving(true);
     try {
@@ -327,7 +327,7 @@ export default function TeamList() {
       const accessFailure = await saveSpfblAccess(editUser.id);
       const dmFailure = await saveDmAccessDraft(editUser.id, editUser.is_active);
       await loadUsers();
-      if (accessFailure) { setFormError(`Usuário salvo, mas o acesso ao SPFBL NÃO foi salvo: ${accessFailure}.`); setModalTab('spfbl'); return; }
+      if (accessFailure) { setFormError(`Usuário salvo, mas o acesso ao Mailreport NÃO foi salvo: ${accessFailure}.`); setModalTab('spfbl'); return; }
       if (dmFailure) { setFormError(`Usuário salvo, mas o acesso ao Domain Manager NÃO foi salvo: ${dmFailure}.`); setModalTab('dm'); return; }
       setNotice('Usuário atualizado com sucesso!');
       setIsEditModalOpen(false);
@@ -674,7 +674,7 @@ export default function TeamList() {
     </div>
     {showSpfblTab(true) && (
       <div role="tabpanel" id="editUser-panel-spfbl" aria-labelledby="editUser-tab-spfbl" hidden={modalTab !== 'spfbl'}>
-        <SpfblUserAccess userId={editUser.id} eligible={editUser.is_active} reason="Ative a conta do usuário (aba Dados) para dar acesso ao SPFBL." value={spfbl} onChange={setSpfbl} />
+        <SpfblUserAccess userId={editUser.id} eligible={editUser.is_active} reason="Ative a conta do usuário (aba Dados) para dar acesso ao Mailreport." value={spfbl} onChange={setSpfbl} />
       </div>
     )}
     {showDmTab(true) && (

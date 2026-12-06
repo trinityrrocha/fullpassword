@@ -149,7 +149,7 @@ const formatSecurityNotification = (event) => {
     target_url: event.action === 'domain_manager_expiry_alert'
       ? '/domains'
       : String(event.action).startsWith('spfbl_')
-      ? `/spfbl?tab=${event.action === 'spfbl_review_requested' ? 'requests' : 'audit'}`
+      ? `/mailreport?tab=${event.action === 'spfbl_review_requested' ? 'requests' : 'audit'}`
       : `/settings?section=audit&audit_action=${encodeURIComponent(event.action)}`
   };
 };

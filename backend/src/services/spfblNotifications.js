@@ -5,7 +5,7 @@ const { safeLogError } = require('../utils/safeLogger');
 // Best effort: a mail failure (or SMTP disabled) never blocks or undoes a decision. It returns what happened so the
 // caller can audit it. Bodies carry no credentials, keys or provider data beyond the addresses the person already sees.
 const clean = (value) => String(value ?? '').replace(/[\r\n\t]+/g, ' ').slice(0, 254);
-const link = () => `${(process.env.APP_ORIGIN || '').replace(/\/$/, '')}/spfbl`;
+const link = () => `${(process.env.APP_ORIGIN || '').replace(/\/$/, '')}/mailreport`;
 
 const send = async (to, subject, lines) => {
   try {

@@ -15,7 +15,7 @@ export default function SpfblUserAccess({ userId, eligible, reason, value, onCha
         const grant = userId ? grants.find((item) => item.user_id === userId) : null;
         onChange({ loaded: true, had: Boolean(grant), enabled: Boolean(grant), mode: grant?.unlock_mode || 'review', domainIds: (grant?.domains || []).map((d) => d.id), domains, dirty: false, error: '' });
       })
-      .catch((error) => { if (active) onChange({ ...EMPTY_SPFBL_ACCESS, error: describeError(error, 'Não foi possível carregar o acesso ao SPFBL.') }); });
+      .catch((error) => { if (active) onChange({ ...EMPTY_SPFBL_ACCESS, error: describeError(error, 'Não foi possível carregar o acesso ao Mailreport.') }); });
     return () => { active = false; };
     // Loads once per dialog (and per target); the parent owns the draft afterwards.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -32,7 +32,7 @@ export default function SpfblUserAccess({ userId, eligible, reason, value, onCha
         <>
           <label className="flex items-start gap-3 rounded-md bg-slate-50 p-3">
             <input type="checkbox" checked={value.enabled} onChange={(event) => patch({ enabled: event.target.checked })} className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500" />
-            <span><span className="block text-sm font-medium text-slate-700">Dar acesso ao SPFBL</span>
+            <span><span className="block text-sm font-medium text-slate-700">Dar acesso ao Mailreport</span>
               <span className="block text-xs text-slate-500">O usuário verá só os domínios escolhidos (de 1 a {MAX_DOMAINS_PER_USER}). Vale a cada requisição: ao desmarcar e salvar, ele sai na hora.</span></span>
           </label>
           {value.enabled && (

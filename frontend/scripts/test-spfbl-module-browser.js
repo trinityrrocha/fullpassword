@@ -32,7 +32,7 @@ function MenuProbe(){const {modules}=useModulesMenu('user-1');return <nav aria-l
 const view=new URLSearchParams(location.search).get('view');
 const shellView=view==='shell'||view==='shellbug';
 const appView=view==='app';
-createRoot(document.getElementById('root')).render(appView?<MemoryRouter initialEntries={['/spfbl']}><ThemeProvider><AuthProvider><Routes><Route element={<DashboardLayout/>}><Route path="/spfbl" element={<Spfbl/>}/></Route></Routes></AuthProvider></ThemeProvider></MemoryRouter>:<MemoryRouter>{shellView?<div className={SHELL_ROOT}><main className={view==='shell'?SHELL_MAIN:SHELL_MAIN.replace('relative ','')}><div className={view==='shell'?SHELL_SCROLLER:SHELL_SCROLLER.replace('relative ','')}><Spfbl/></div></main></div>:<main className="mx-auto max-w-5xl p-4">{view==='settings'?<><MenuProbe/><ModulesCard/></>:<Spfbl/>}</main>}</MemoryRouter>);
+createRoot(document.getElementById('root')).render(appView?<MemoryRouter initialEntries={['/mailreport']}><ThemeProvider><AuthProvider><Routes><Route element={<DashboardLayout/>}><Route path="/mailreport" element={<Spfbl/>}/></Route></Routes></AuthProvider></ThemeProvider></MemoryRouter>:<MemoryRouter>{shellView?<div className={SHELL_ROOT}><main className={view==='shell'?SHELL_MAIN:SHELL_MAIN.replace('relative ','')}><div className={view==='shell'?SHELL_SCROLLER:SHELL_SCROLLER.replace('relative ','')}><Spfbl/></div></main></div>:<main className="mx-auto max-w-5xl p-4">{view==='settings'?<><MenuProbe/><ModulesCard/></>:<Spfbl/>}</main>}</MemoryRouter>);
 `;
 const vite = await createServer({ root, server: { host: '127.0.0.1', port: 0 }, appType: 'custom', plugins: [{
   name: 'spfbl-isolated-fixture', enforce: 'pre',
@@ -297,7 +297,7 @@ try {
   assert.deepEqual(reauth.at(-1), { purpose: 'modules_settings:spfbl', action: { enabled: true } }, 'the grant is requested for exactly this action and module');
   assert.deepEqual(state.calls.filter((c) => c.method === 'PUT').map((c) => [c.body.enabled, c.body._reauth_token]), [[true, undefined], [true, 'SYNTHETIC_GRANT']], 'first attempt is refused with REAUTH_REQUIRED, the retry carries the grant');
   await page.locator('[data-menu-spfbl]').waitFor();
-  assert.equal(await page.getByRole('link', { name: 'Abrir o SPFBL' }).getAttribute('href'), '/spfbl');
+  assert.equal(await page.getByRole('link', { name: 'Abrir o Mail Report' }).getAttribute('href'), '/mailreport');
   await shot('modules-card-light');
   await page.evaluate(() => { window.__refuseReauth = true; });
   await toggle.press('Space');
