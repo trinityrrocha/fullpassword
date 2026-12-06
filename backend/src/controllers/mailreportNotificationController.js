@@ -38,14 +38,14 @@ const saveUser = async (req, res) => {
   } catch (error) { await audit(req, 'mailreport_notification_prefs_updated', 'failed', { target_user: req.params.id, reason: error?.code || 'internal_error' }); return fail(res, error, 'o salvamento'); }
 };
 const sendUser = async (req, res) => {
-  const key = `${req.params.id}:${req.body?.kind}`;
+  const key = `${req.params.id}:${req.body?.kind}:${req.body?.days ?? ''}`;
   const last = lastSend.get(key) || 0;
   // 409 and not 429: the front end replaces every 429 message with a generic one.
   if (Date.now() - last < SEND_COOLDOWN_MS) return res.status(409).json({ code: 'MAILREPORT_SEND_TOO_SOON', error: 'Aguarde alguns segundos antes de enviar de novo.' });
   lastSend.set(key, Date.now());
   try {
-    const result = await getService().sendNow(req.params.id, req.body?.kind);
-    await audit(req, 'mailreport_notification_sent', 'success', { target_user: req.params.id, kind: result.kind });
+    const result = await getService().sendNow(req.params.id, req.body?.kind, { days: req.body?.days });
+    await audit(req, 'mailreport_notification_sent', 'success', { target_user: req.params.id, kind: result.kind, days: result.days });
     return res.status(200).json({ sent: true, ...result });
   } catch (error) {
     lastSend.delete(key);

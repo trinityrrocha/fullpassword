@@ -4,6 +4,7 @@ const { classifyResult } = require('./spfblSentService');
 const { BLOCKED } = require('./spfblHistoryRepository');
 const { isLegitimateBlockedEmail, dedupeAddresses } = require('./mailreportValidSenders');
 const { buildDigest, buildWeekly } = require('./mailreportReportBuilder');
+const { describeCause } = require('./mailreportFailureCauses');
 
 // Mailreport notifications. Who gets what: a user receives them only when a Super Admin switched them on for that account (off by default), and
 // only about the domains that account may see (all of them for a Super Admin). The schedule is global: several daily times (the daily report)
@@ -16,7 +17,8 @@ const DAY_MS = 86400 * 1000;
 const MAX_CATCH_UP_MS = 48 * 3600 * 1000;
 const READ_LIMIT = 5000;
 const SAMPLE_LIMIT = 40;
-const KINDS = Object.freeze(['digest', 'weekly']);
+const KINDS = Object.freeze(['digest', 'weekly', 'custom']);
+const CUSTOM_DAYS = Object.freeze([7, 15, 30]);
 const CATEGORY_BY_RESULT = Object.freeze({ BANNED: 'banimento', FLAG: 'banimento', BLOCK: 'segurança', REJECT: 'segurança', INEXISTENT: 'inexistência', GREYLIST: 'inexistência' });
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -103,7 +105,8 @@ const createService = ({ queryable = db, send = emailService.sendEmail, now = Da
   };
 
   // ---- data ------------------------------------------------------------------------------------------------------------------------
-  const causeOf = (row) => classifyResult(row.event_type, row.detail?.message, 'out').label;
+  const describeRow = (row) => describeCause(classifyResult(row.event_type, row.detail?.message, 'out'));
+  const causeOf = (row) => describeRow(row).label;
   const sentCounts = async (domains, since, until) => (await queryable.query(
     `SELECT count(*) FILTER (WHERE event_type = 'success')::int AS sent, count(*) FILTER (WHERE event_type = 'failure')::int AS failed,
             count(*) FILTER (WHERE event_type = 'defer')::int AS deferred
@@ -119,16 +122,28 @@ const createService = ({ queryable = db, send = emailService.sendEmail, now = Da
     for (const r of rows) {
       const key = `${String(r.sender || '').trim().toLowerCase()}\u0000${String(r.recipient || '').trim().toLowerCase()}`;
       let g = groups.get(key);
-      if (!g) { g = { sender: r.sender, recipient: r.recipient, count: 0, at: r.sent_at, causes: new Map() }; groups.set(key, g); }
+      if (!g) { g = { sender: r.sender, recipient: r.recipient, count: 0, at: r.sent_at, causes: new Map(), review: false }; groups.set(key, g); }
       g.count += 1;
       if (new Date(r.sent_at) > new Date(g.at)) g.at = r.sent_at;
-      const cause = causeOf(r);
-      g.causes.set(cause, (g.causes.get(cause) || 0) + 1);
+      const d = describeRow(r);
+      if (d.side === 'review') g.review = true;
+      g.causes.set(d.label, (g.causes.get(d.label) || 0) + 1);
     }
     return [...groups.values()].map((g) => {
       const causes = [...g.causes.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([label]) => label);
-      return { sender: g.sender, recipient: g.recipient, count: g.count, at: g.at, cause: causes.slice(0, 2).join(' · ') + (causes.length > 2 ? ` · +${causes.length - 2}` : '') };
+      return { sender: g.sender, recipient: g.recipient, count: g.count, at: g.at, side: g.review ? 'review' : 'recipient', cause: causes.slice(0, 2).join(' · ') + (causes.length > 2 ? ` · +${causes.length - 2}` : '') };
     }).sort((a, b) => b.count - a.count || new Date(b.at) - new Date(a.at));
+  };
+  // How many of the errors happened on the recipient's side and how many deserve a look, and the causes with their counts.
+  const summarizeCauses = (rows) => {
+    const byKey = new Map(); const sides = { recipient: 0, review: 0 };
+    for (const r of rows) {
+      const d = describeRow(r);
+      sides[d.side] += 1;
+      const entry = byKey.get(d.label) || { key: d.key, label: d.label, hint: d.hint, side: d.side, n: 0 };
+      entry.n += 1; byKey.set(d.label, entry);
+    }
+    return { sides, causes: [...byKey.values()].sort((a, b) => b.n - a.n || a.label.localeCompare(b.label)) };
   };
   const blockedRows = async (domains, since, until) => (await queryable.query(
     `SELECT arrival_at, sender, from_address, recipient, result FROM spfbl_history_records
@@ -171,7 +186,8 @@ const createService = ({ queryable = db, send = emailService.sendEmail, now = Da
     return { items, alerts: items.filter((i) => i.problems.length > 0).length };
   };
 
-  const buildFor = async (user, kind, { since, until }, prefs) => {
+  const buildFor = async (user, kind, window, prefs) => {
+    const { since, until } = window;
     const e = await eligibility(user);
     const names = e.mailreportDomains;
     const wantMailreport = e.mailreport && prefs.mailreport_enabled && names.length > 0;
@@ -185,7 +201,7 @@ const createService = ({ queryable = db, send = emailService.sendEmail, now = Da
         const counts = await sentCounts(names, since, until);
         const rows = await failureRows(names, since, until, READ_LIMIT);
         const groups = groupFailures(rows);
-        failures = { total: counts.failed + counts.deferred, deferred: counts.deferred, groups: groups.length, truncated: rows.length >= READ_LIMIT, items: groups.slice(0, SAMPLE_LIMIT) };
+        failures = { total: counts.failed + counts.deferred, deferred: counts.deferred, groups: groups.length, sides: summarizeCauses(rows).sides, truncated: rows.length >= READ_LIMIT, items: groups.slice(0, SAMPLE_LIMIT) };
         const valid = await possiblyValid(names, since, until);
         blocked = { total: valid.total, truncated: valid.truncated, items: valid.items };
       }
@@ -194,13 +210,12 @@ const createService = ({ queryable = db, send = emailService.sendEmail, now = Da
     const sent = wantMailreport ? await sentCounts(names, since, until) : { sent: 0, failed: 0, deferred: 0 };
     const cats = wantMailreport ? await blockedCounts(names, since, until) : { banimento: 0, 'segurança': 0, 'inexistência': 0 };
     const failed = wantMailreport ? await failureRows(names, since, until, READ_LIMIT) : [];
-    const causeCount = new Map();
-    for (const r of failed) { const label = causeOf(r); causeCount.set(label, (causeCount.get(label) || 0) + 1); }
+    const summary = summarizeCauses(failed);
     const valid = wantMailreport ? await possiblyValid(names, since, until) : { items: [] };
     const data = {
       period, generatedAt: new Date(now()), domains: names.length,
       totals: { blocked: cats.banimento + cats['segurança'] + cats['inexistência'], banimento: cats.banimento, seguranca: cats['segurança'], inexistencia: cats['inexistência'], sent: sent.sent, failed: sent.failed + sent.deferred, deferred: sent.deferred },
-      causes: [...causeCount.entries()].map(([label, n]) => ({ label, n })).sort((a, b) => b.n - a.n || a.label.localeCompare(b.label)).slice(0, 6),
+      causes: summary.causes, failureSides: summary.sides, failureSampled: failed.length >= READ_LIMIT, days: window.days || null,
       failureItems: groupFailures(failed).slice(0, 200),
       blockedItems: valid.all ? valid.all.slice(0, 200).map((r) => ({ at: r.arrival_at, sender: r.sender || r.from_address, recipient: r.recipient, category: CATEGORY_BY_RESULT[String(r.result).toUpperCase()] || null })) : [],
       reputation: rep
@@ -214,27 +229,29 @@ const createService = ({ queryable = db, send = emailService.sendEmail, now = Da
     const built = await buildFor(user, kind, window, prefs);
     if (!built.applicable) return { sent: false, reason: 'NOT_APPLICABLE' };
     if (!manual && built.empty) return { sent: false, reason: 'EMPTY' };
-    const mail = (kind === 'weekly' ? buildWeekly : buildDigest)({ data: built.data, manual });
+    const mail = (kind === 'digest' ? buildDigest : buildWeekly)({ data: built.data, manual });
     await send({ to: user.email, subject: mail.subject, text: mail.text, html: mail.html, attachments: mail.attachments });
     return { sent: true, kind };
   };
 
   // Manual send from the user dialog (Super Admin). The same report the schedule would send, over the last 24 hours or 7 days, and the account's
   // own switches still decide what is in it. A report with nothing to say is still sent, so the person can see it works.
-  const sendNow = async (userId, kind) => {
+  const sendNow = async (userId, kind, options = {}) => {
     if (!KINDS.includes(kind)) throw new NotificationError('Escolha o tipo de relatório.', 'MAILREPORT_KIND_INVALID', 400);
+    const days = kind === 'custom' ? Number(options.days) : null;
+    if (kind === 'custom' && !CUSTOM_DAYS.includes(days)) throw new NotificationError('Escolha o período: 7, 15 ou 30 dias.', 'MAILREPORT_PERIOD_INVALID', 400);
     const user = await loadUser(userId);
     if (user.is_active !== true) throw new NotificationError('A conta do usuário está inativa.', 'MAILREPORT_USER_INACTIVE', 409);
     const until = new Date(now());
-    const since = new Date(until.getTime() - (kind === 'weekly' ? 7 : 1) * DAY_MS);
+    const since = new Date(until.getTime() - (kind === 'custom' ? days : kind === 'weekly' ? 7 : 1) * DAY_MS);
     const e = await eligibility(user);
     // A manual send needs something to report on: with both switches off the account would receive an empty message.
     const row = (await queryable.query('SELECT mailreport_enabled, reputation_enabled FROM user_mail_notifications WHERE user_id = $1', [user.id])).rows[0];
     const prefs = { mailreport_enabled: row?.mailreport_enabled === true && e.mailreport, reputation_enabled: row?.reputation_enabled === true && e.reputation };
     if (!prefs.mailreport_enabled && !prefs.reputation_enabled) throw new NotificationError('Ligue ao menos uma notificação deste usuário (e salve) antes de enviar.', 'MAILREPORT_NOTHING_ENABLED', 409);
-    const result = await deliver(user, kind, { since, until }, { manual: true, prefsOverride: prefs });
+    const result = await deliver(user, kind, { since, until, days }, { manual: true, prefsOverride: prefs });
     if (!result.sent) throw new NotificationError('Não há dados aplicáveis para este usuário.', 'MAILREPORT_NOT_APPLICABLE', 409);
-    return { kind, to_masked: user.email.replace(/^(.).*(@.*)$/, '$1***$2'), period: { since: since.toISOString(), until: until.toISOString() } };
+    return { kind, days, to_masked: user.email.replace(/^(.).*(@.*)$/, '$1***$2'), period: { since: since.toISOString(), until: until.toISOString() } };
   };
 
   // ---- scheduler ---------------------------------------------------------------------------------------------------------------------
@@ -289,4 +306,4 @@ const createService = ({ queryable = db, send = emailService.sendEmail, now = Da
 let shared = null;
 const getService = () => { shared = shared || createService(); return shared; };
 
-module.exports = { createService, getService, NotificationError, normalizeSettings, KINDS, MAX_TIMES };
+module.exports = { createService, getService, NotificationError, normalizeSettings, KINDS, CUSTOM_DAYS, MAX_TIMES };

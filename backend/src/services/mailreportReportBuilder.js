@@ -64,6 +64,26 @@ const reputationText = (reputation) => {
 };
 const alertCount = (reputation) => (reputation ? (reputation.alerts ?? reputation.items.filter((i) => i.problems.length > 0).length) : 0);
 
+// Tells the reader, in plain words, whether the errors were the recipient's doing or deserve a look at the sending side.
+const SIDE_ICON = Object.freeze({ recipient: '📭', review: ICONS.failed });
+const sideTotals = (sides) => ({ recipient: Number(sides?.recipient || 0), review: Number(sides?.review || 0) });
+const explanation = (sides) => {
+  const { recipient, review } = sideTotals(sides);
+  const total = recipient + review;
+  if (total === 0) return null;
+  if (review === 0) return { tone: 'ok', title: `${ICONS.sent} Com o seu servidor de envio está tudo certo.`, text: `Nenhum dos ${number(total)} erros do período indica problema no seu servidor. Todos aconteceram do lado de quem recebe: endereço digitado errado, caixa cheia ou servidor do destinatário indisponível ou offline.` };
+  if (recipient === 0) return { tone: 'warn', title: `${ICONS.failed} Os erros deste período merecem uma conferência.`, text: `Os ${number(total)} erros estão listados em "Vale conferir" abaixo, com o motivo de cada um.` };
+  const pct = Math.round((recipient / total) * 100);
+  return { tone: 'warn', title: `${SIDE_ICON.recipient} A maior parte dos erros veio do lado do destinatário.`, text: `${number(recipient)} de ${number(total)} erros (${pct}%) aconteceram do lado de quem recebe e não são falha do seu servidor. ${number(review)} merecem uma conferência e estão em "Vale conferir".` };
+};
+const explanationHtml = (sides) => {
+  const e = explanation(sides);
+  if (!e) return '';
+  const ok = e.tone === 'ok';
+  return `<div style="background:${ok ? '#f0fdf4' : '#fffbeb'};border:1px solid ${ok ? '#bbf7d0' : '#fde68a'};border-radius:8px;padding:12px;margin-bottom:10px;"><div style="font-size:14px;font-weight:bold;color:${ok ? '#166534' : '#92400e'};">${escapeHtml(e.title)}</div><div style="font-size:13px;color:${COLORS.ink};padding-top:4px;line-height:19px;">${escapeHtml(e.text)}</div></div>`;
+};
+const explanationText = (sides) => { const e = explanation(sides); return e ? [e.title, e.text] : []; };
+
 const periodLabel = (period) => `${stamp(period.since)} a ${stamp(period.until)} (horário de Brasília)`;
 const footerFor = (path) => `Você recebe este e-mail porque um administrador ativou as notificações da sua conta. <a href="${escapeHtml(link(path))}" style="color:#4338ca;">Abrir o FullPassword</a>.`;
 
@@ -76,11 +96,11 @@ const buildDigest = ({ data, manual = false }) => {
     { icon: ICONS.failed, label: 'Erros de envio', value: failures.total, color: COLORS.failed, note: failures.total > 0 ? `${number(failures.groups ?? failures.items.length)} remetente(s) → destinatário(s)` : '' },
     { icon: ICONS.blocked, label: 'Bloqueados com remetente possivelmente válido', value: blocked.total, color: COLORS.blocked }
   ]) : '';
-  const failureRows = failures.items.slice(0, MAX_ROWS).map((i) => [`${escapeHtml(oneLine(i.sender))}<br>&rarr; ${escapeHtml(oneLine(i.recipient))}`, `${ICONS.failed} ${escapeHtml(i.cause)}`, `<strong>${escapeHtml(number(i.count))}</strong>`, escapeHtml(stamp(i.at))]);
+  const failureRows = failures.items.slice(0, MAX_ROWS).map((i) => [`${escapeHtml(oneLine(i.sender))}<br>&rarr; ${escapeHtml(oneLine(i.recipient))}`, `${SIDE_ICON[i.side] || ICONS.failed} ${escapeHtml(i.cause)}`, `<strong>${escapeHtml(number(i.count))}</strong>`, escapeHtml(stamp(i.at))]);
   const blockedRows = blocked.items.slice(0, MAX_ROWS).map((i) => [escapeHtml(stamp(i.at)), escapeHtml(oneLine(i.sender)), escapeHtml(oneLine(i.recipient)), `${CATEGORY_ICON[i.category] || ICONS.blocked} ${escapeHtml(CATEGORY_LABEL[i.category] || 'Bloqueado')}`]);
   const body = [
     hasMailreport ? `<tr><td style="padding:10px 20px 0 20px;">${tiles}</td></tr>` : '',
-    hasMailreport ? section(`${ICONS.failed} Falhas no envio`, failureRows.length ? `${table(['Remetente → Destinatário', 'Motivo', 'Erros', 'Última'], failureRows)}${(failures.groups ?? failures.items.length) > failureRows.length ? `<div style="font-size:12px;color:${COLORS.muted};padding-top:6px;">Mostrando ${failureRows.length} de ${number(failures.groups ?? failures.items.length)} combinações de remetente e destinatário (${number(failures.total)} erros no total${failures.truncated ? '; a leitura foi limitada' : ''}).</div>` : ''}` : emptyNote('Nenhuma falha de envio no período.')) : '',
+    hasMailreport ? section(`${ICONS.failed} Falhas no envio`, failureRows.length ? `${explanationHtml(failures.sides)}${table(['Remetente → Destinatário', 'Motivo', 'Erros', 'Última'], failureRows)}${(failures.groups ?? failures.items.length) > failureRows.length ? `<div style="font-size:12px;color:${COLORS.muted};padding-top:6px;">Mostrando ${failureRows.length} de ${number(failures.groups ?? failures.items.length)} combinações de remetente e destinatário (${number(failures.total)} erros no total${failures.truncated ? '; a leitura foi limitada' : ''}).</div>` : ''}` : emptyNote('Nenhuma falha de envio no período.')) : '',
     hasMailreport ? section(`${ICONS.blocked} Bloqueados que podem ser válidos`, `${blockedRows.length ? `${table(['Quando', 'Remetente', 'Destinatário', 'Situação'], blockedRows)}${blocked.total > blockedRows.length ? `<div style="font-size:12px;color:${COLORS.muted};padding-top:6px;">Mostrando ${blockedRows.length} de ${number(blocked.total)}${blocked.truncated ? ' (a leitura foi limitada)' : ''}.</div>` : ''}` : emptyNote('Nenhum bloqueio de remetente possivelmente válido no período.')}<div style="font-size:11px;color:${COLORS.muted};padding-top:6px;">Entram aqui só caixas de pessoas ou departamentos de provedores conhecidos (Gmail, Outlook, Yahoo, UOL, Terra…) ou do domínio principal de uma empresa (.com.br, .com, .net, .org…). Disparos em massa, bounces e endereços automáticos ficam de fora. Se algum for legítimo, solicite a revisão no Mail Report.</div>`) : '',
     reputationHtml(reputation)
   ].join('\n');
@@ -93,6 +113,7 @@ const buildDigest = ({ data, manual = false }) => {
     'RESUMO DO MAILREPORT', periodLabel(period), '',
     ...(hasMailreport ? [
       `ERROS DE ENVIO: ${failures.total} em ${failures.groups ?? failures.items.length} combinação(ões) de remetente e destinatário`,
+      ...explanationText(failures.sides),
       ...failures.items.slice(0, MAX_ROWS).map((i) => `- ${oneLine(i.sender)} -> ${oneLine(i.recipient)} | ${i.cause} | ${i.count} erro(s) | última: ${stamp(i.at)}`),
       '', `BLOQUEADOS COM REMETENTE POSSIVELMENTE VÁLIDO: ${blocked.total}`,
       ...blocked.items.slice(0, MAX_ROWS).map((i) => `- ${stamp(i.at)} | ${oneLine(i.sender)} -> ${oneLine(i.recipient)} | ${CATEGORY_LABEL[i.category] || 'Bloqueado'}`)
@@ -105,40 +126,54 @@ const buildDigest = ({ data, manual = false }) => {
 // ---- Weekly report: totals with icons, plus the full detail as a .txt attachment ----------------------------------------------
 const buildWeekly = ({ data, manual = false }) => {
   const { period, totals, causes, reputation, domains, generatedAt } = data;
+  const days = data.days || null;
+  const title = days ? `Relatório do Mailreport (últimos ${days} dias)` : 'Relatório semanal do Mailreport';
+  const sides = sideTotals(data.failureSides);
+  const sidesKnown = sides.recipient + sides.review > 0 && !data.failureSampled;
   const maxCause = Math.max(1, ...causes.map((c) => c.n));
   const tiles = tileGrid([
     { icon: ICONS.blocked, label: 'E-mails maliciosos bloqueados', value: totals.blocked, color: COLORS.blocked, note: 'Banimento + Segurança + Inexistência' },
     { icon: ICONS.seguranca, label: 'Segurança', value: totals.seguranca, color: COLORS.seguranca, note: 'vírus e conteúdo perigoso' },
     { icon: ICONS.banimento, label: 'Banimento', value: totals.banimento, color: COLORS.banimento },
     { icon: ICONS.sent, label: 'Enviados com sucesso', value: totals.sent, color: COLORS.sent },
-    { icon: ICONS.failed, label: 'Enviados com falha', value: totals.failed, color: COLORS.failed },
+    { icon: SIDE_ICON.recipient, label: 'Não entregues', value: totals.failed, color: COLORS.failed, note: sidesKnown ? `${number(sides.recipient)} por causa do destinatário` : 'veja o motivo abaixo' },
     { icon: ICONS.inexistencia, label: 'Inexistência', value: totals.inexistencia, color: COLORS.inexistencia }
   ]);
   const sentTotal = totals.sent + totals.failed;
   const successPct = sentTotal > 0 ? Math.round((totals.sent / sentTotal) * 1000) / 10 : null;
   const sendBars = `<table role="presentation" width="100%" cellpadding="0" cellspacing="4"><tr><td width="130" style="font-size:12px;">${ICONS.sent} Com sucesso</td><td>${bar(totals.sent, sentTotal, '#16a34a')}</td><td width="60" align="right" style="font-size:12px;">${escapeHtml(number(totals.sent))}</td></tr>
-<tr><td style="font-size:12px;">${ICONS.failed} Com falha</td><td>${bar(totals.failed, sentTotal, '#d97706')}</td><td align="right" style="font-size:12px;">${escapeHtml(number(totals.failed))}</td></tr></table>${successPct === null ? '' : `<div style="font-size:12px;color:${COLORS.muted};padding-top:6px;">Taxa de entrega: <strong>${String(successPct).replace('.', ',')}%</strong></div>`}`;
-  const causeBars = causes.length ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="4">${causes.map((c) => `<tr><td width="230" style="font-size:12px;">${escapeHtml(c.label)}</td><td>${bar(c.n, maxCause, '#d97706')}</td><td width="50" align="right" style="font-size:12px;">${escapeHtml(number(c.n))}</td></tr>`).join('')}</table>` : emptyNote('Nenhuma falha de envio no período.');
+<tr><td style="font-size:12px;">${SIDE_ICON.recipient} Não entregues</td><td>${bar(totals.failed, sentTotal, '#d97706')}</td><td align="right" style="font-size:12px;">${escapeHtml(number(totals.failed))}</td></tr></table>${successPct === null ? '' : `<div style="font-size:12px;color:${COLORS.muted};padding-top:6px;">Taxa de entrega: <strong>${escapeHtml(String(successPct).replace('.', ','))}%</strong>. Os não entregues têm o motivo explicado abaixo.</div>`}`;
+  // Causes in two groups: what happened on the recipient's side, and what is worth a look. Each cause says in one line what it means.
+  const causeGroup = (heading, list, color) => (list.length ? `<div style="font-size:13px;font-weight:bold;padding:8px 0 4px 0;">${escapeHtml(heading)}</div><table role="presentation" width="100%" cellpadding="0" cellspacing="4">${list.map((c) => `<tr><td width="250" valign="top" style="font-size:12px;"><strong>${escapeHtml(c.label)}</strong><div style="font-size:11px;color:${COLORS.muted};">${escapeHtml(c.hint || '')}</div></td><td valign="middle">${bar(c.n, maxCause, color)}</td><td width="50" align="right" valign="middle" style="font-size:12px;">${escapeHtml(number(c.n))}</td></tr>`).join('')}</table>` : '');
+  const recipientCauses = causes.filter((c) => c.side === 'recipient');
+  const reviewCauses = causes.filter((c) => c.side === 'review');
+  const causeHtml = causes.length
+    ? `${explanationHtml(data.failureSides)}${causeGroup('Do lado do destinatário (não é falha do seu servidor)', recipientCauses, '#d97706')}${causeGroup('Vale conferir', reviewCauses, '#b91c1c')}${data.failureSampled ? `<div style="font-size:12px;color:${COLORS.muted};padding-top:6px;">A lista de motivos considera os erros mais recentes do período.</div>` : ''}`
+    : emptyNote('Nenhum erro de envio no período.');
   const body = [
     `<tr><td style="padding:10px 20px 0 20px;">${tiles}</td></tr>`,
     section(`${ICONS.sent} Envios`, sendBars),
-    section(`${ICONS.failed} Principais motivos de falha`, causeBars),
+    section(`${SIDE_ICON.recipient} Por que alguns e-mails não foram entregues`, causeHtml),
     reputationHtml(reputation),
-    `<tr><td style="padding:12px 24px 0 24px;font-size:12px;color:${COLORS.muted};">O relatório completo segue em anexo (relatorio-mailreport.txt). Domínios considerados: ${escapeHtml(number(domains))}.</td></tr>`
+    `<tr><td style="padding:12px 24px 0 24px;font-size:12px;color:${COLORS.muted};">O relatório completo segue em anexo (${escapeHtml(days ? `relatorio-mailreport-${days}-dias.txt` : 'relatorio-mailreport.txt')}). Domínios considerados: ${escapeHtml(number(domains))}.</td></tr>`
   ].join('\n');
-  const html = shell({ title: 'Relatório semanal do Mailreport', subtitle: periodLabel(period), body, footer: footerFor('/mailreport') });
+  const html = shell({ title, subtitle: periodLabel(period), body, footer: footerFor('/mailreport') });
+  const causeLines = (list) => list.map((c) => `  ${c.n}\t${c.label} - ${c.hint}`);
   const lines = [
-    'RELATÓRIO SEMANAL DO MAILREPORT', `Período: ${periodLabel(period)}`, `Gerado em: ${stamp(generatedAt)}`, `Domínios considerados: ${domains}`, '',
+    title.toUpperCase(), `Período: ${periodLabel(period)}`, `Gerado em: ${stamp(generatedAt)}`, `Domínios considerados: ${domains}`, '',
     'RESUMO', `E-mails maliciosos bloqueados: ${totals.blocked}`, `  Segurança (vírus e conteúdo perigoso): ${totals.seguranca}`, `  Banimento: ${totals.banimento}`, `  Inexistência: ${totals.inexistencia}`,
-    `E-mails enviados com sucesso: ${totals.sent}`, `E-mails enviados com falha: ${totals.failed}`, `E-mails adiados: ${totals.deferred}`, successPct === null ? '' : `Taxa de entrega: ${String(successPct).replace('.', ',')}%`,
-    '', 'MOTIVOS DE FALHA', ...(causes.length ? causes.map((c) => `  ${c.n}\t${c.label}`) : ['  Nenhuma falha no período.']),
+    `E-mails enviados com sucesso: ${totals.sent}`, `E-mails não entregues (enviados com falha): ${totals.failed}`, `E-mails adiados: ${totals.deferred}`, successPct === null ? '' : `Taxa de entrega: ${String(successPct).replace('.', ',')}%`,
+    '', 'POR QUE ALGUNS E-MAILS NÃO FORAM ENTREGUES', ...(causes.length ? [...explanationText(data.failureSides), ...(recipientCauses.length ? ['', 'Do lado do destinatário (não é falha do seu servidor):', ...causeLines(recipientCauses)] : []), ...(reviewCauses.length ? ['', 'Vale conferir:', ...causeLines(reviewCauses)] : [])] : ['  Nenhum erro de envio no período.']),
     ...(data.failureItems?.length ? ['', 'ERROS DE ENVIO POR REMETENTE E DESTINATÁRIO', ...data.failureItems.map((i) => `  ${oneLine(i.sender, 120)} -> ${oneLine(i.recipient, 120)} | ${i.cause} | ${i.count} erro(s) | última: ${stamp(i.at)}`)] : []),
     ...(data.blockedItems?.length ? ['', 'BLOQUEADOS COM REMETENTE POSSIVELMENTE VÁLIDO (mais recentes)', ...data.blockedItems.map((i) => `  ${stamp(i.at)} | ${oneLine(i.sender, 120)} -> ${oneLine(i.recipient, 120)} | ${CATEGORY_LABEL[i.category] || 'Bloqueado'}`)] : []),
     ...reputationText(reputation)
   ].filter((line) => line !== null && line !== undefined);
   const attachmentText = `${lines.join('\r\n')}\r\n`;
-  const text = [`RELATÓRIO SEMANAL DO MAILREPORT`, periodLabel(period), '', `Maliciosos bloqueados: ${totals.blocked} (Segurança ${totals.seguranca}, Banimento ${totals.banimento}, Inexistência ${totals.inexistencia})`, `Enviados com sucesso: ${totals.sent}`, `Enviados com falha: ${totals.failed}`, '', 'O detalhe completo segue em anexo.', `Abrir: ${link('/mailreport')}`].join('\n');
-  return { subject: `${manual ? '[Envio manual] ' : ''}Relatório semanal do Mailreport: ${number(totals.blocked)} bloqueados · ${number(totals.sent)} enviados · ${number(totals.failed)} falhas`, html, text, attachments: [{ filename: 'relatorio-mailreport.txt', content: attachmentText, contentType: 'text/plain; charset=utf-8' }] };
+  const text = [title.toUpperCase(), periodLabel(period), '', `Maliciosos bloqueados: ${totals.blocked} (Segurança ${totals.seguranca}, Banimento ${totals.banimento}, Inexistência ${totals.inexistencia})`, `Enviados com sucesso: ${totals.sent}`, `Não entregues: ${totals.failed}`, ...explanationText(data.failureSides), '', 'O detalhe completo segue no anexo.', '', `Abrir: ${link('/mailreport')}`].join('\n');
+  const subject = days
+    ? `${manual ? '[Envio manual] ' : ''}Relatório do Mailreport (${days} dias): ${number(totals.blocked)} bloqueados · ${number(totals.sent)} enviados · ${number(totals.failed)} não entregues`
+    : `${manual ? '[Envio manual] ' : ''}Relatório semanal do Mailreport: ${number(totals.blocked)} bloqueados · ${number(totals.sent)} enviados · ${number(totals.failed)} não entregues`;
+  return { subject, html, text, attachments: [{ filename: days ? `relatorio-mailreport-${days}-dias.txt` : 'relatorio-mailreport.txt', content: attachmentText, contentType: 'text/plain; charset=utf-8' }] };
 };
 
 module.exports = { buildDigest, buildWeekly, escapeHtml, stamp, ICONS, CATEGORY_LABEL };
