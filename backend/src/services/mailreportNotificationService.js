@@ -194,7 +194,8 @@ const createService = ({ queryable = db, send = emailService.sendEmail, now = Da
     const wantReputation = e.reputation && prefs.reputation_enabled;
     const rep = wantReputation ? await reputation(e.reputationDomains) : null;
     const period = { since, until };
-    if (kind === 'digest') {
+    // The custom period is the same failures-and-blocked report as the daily one, over 7, 15 or 30 days.
+    if (kind === 'digest' || kind === 'custom') {
       let failures = { total: 0, deferred: 0, items: [] };
       let blocked = { total: 0, truncated: false, items: [] };
       if (wantMailreport) {
@@ -205,7 +206,7 @@ const createService = ({ queryable = db, send = emailService.sendEmail, now = Da
         const valid = await possiblyValid(names, since, until);
         blocked = { total: valid.total, truncated: valid.truncated, items: valid.items };
       }
-      return { data: { period, failures, blocked, reputation: rep, includeMailreport: wantMailreport }, empty: failures.total === 0 && blocked.total === 0 && (!rep || rep.alerts === 0), applicable: wantMailreport || wantReputation };
+      return { data: { period, failures, blocked, reputation: rep, includeMailreport: wantMailreport, days: window.days || null }, empty: failures.total === 0 && blocked.total === 0 && (!rep || rep.alerts === 0), applicable: wantMailreport || wantReputation };
     }
     const sent = wantMailreport ? await sentCounts(names, since, until) : { sent: 0, failed: 0, deferred: 0 };
     const cats = wantMailreport ? await blockedCounts(names, since, until) : { banimento: 0, 'segurança': 0, 'inexistência': 0 };
@@ -229,12 +230,12 @@ const createService = ({ queryable = db, send = emailService.sendEmail, now = Da
     const built = await buildFor(user, kind, window, prefs);
     if (!built.applicable) return { sent: false, reason: 'NOT_APPLICABLE' };
     if (!manual && built.empty) return { sent: false, reason: 'EMPTY' };
-    const mail = (kind === 'digest' ? buildDigest : buildWeekly)({ data: built.data, manual });
+    const mail = (kind === 'digest' || kind === 'custom' ? buildDigest : buildWeekly)({ data: built.data, manual });
     await send({ to: user.email, subject: mail.subject, text: mail.text, html: mail.html, attachments: mail.attachments });
     return { sent: true, kind };
   };
 
-  // Manual send from the user dialog (Super Admin). The same report the schedule would send, over the last 24 hours or 7 days, and the account's
+  // Manual send from the user dialog (Super Admin). The same report the schedule would send, over the last 24 hours or 7 days (or the failures-and-blocked report over 7, 15 or 30 days), and the account's
   // own switches still decide what is in it. A report with nothing to say is still sent, so the person can see it works.
   const sendNow = async (userId, kind, options = {}) => {
     if (!KINDS.includes(kind)) throw new NotificationError('Escolha o tipo de relatório.', 'MAILREPORT_KIND_INVALID', 400);

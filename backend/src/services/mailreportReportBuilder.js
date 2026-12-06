@@ -107,10 +107,10 @@ const buildDigest = ({ data, manual = false }) => {
   const subjectParts = [];
   if (hasMailreport) subjectParts.push(`${number(failures.total)} erro(s) de envio`, `${number(blocked.total)} bloqueio(s) a revisar`);
   if (alertCount(reputation)) subjectParts.push(`${alertCount(reputation)} domínio(s) com alerta de reputação`);
-  const subject = `${manual ? '[Envio manual] ' : ''}Mailreport: ${subjectParts.length ? subjectParts.join(' · ') : 'sem ocorrências'}`;
-  const html = shell({ title: 'Resumo do Mailreport', subtitle: periodLabel(period), body: nothing ? `${section('Tudo certo', emptyNote('Nenhuma ocorrência no período.'))}\n${reputationHtml(reputation)}` : body, footer: footerFor('/mailreport') });
+  const subject = `${manual ? '[Envio manual] ' : ''}Mailreport${data.days ? ` (${data.days} dias)` : ''}: ${subjectParts.length ? subjectParts.join(' · ') : 'sem ocorrências'}`;
+  const html = shell({ title: data.days ? `Resumo do Mailreport (últimos ${data.days} dias)` : 'Resumo do Mailreport', subtitle: periodLabel(period), body: nothing ? `${section('Tudo certo', emptyNote('Nenhuma ocorrência no período.'))}\n${reputationHtml(reputation)}` : body, footer: footerFor('/mailreport') });
   const text = [
-    'RESUMO DO MAILREPORT', periodLabel(period), '',
+    data.days ? `RESUMO DO MAILREPORT (ÚLTIMOS ${data.days} DIAS)` : 'RESUMO DO MAILREPORT', periodLabel(period), '',
     ...(hasMailreport ? [
       `ERROS DE ENVIO: ${failures.total} em ${failures.groups ?? failures.items.length} combinação(ões) de remetente e destinatário`,
       ...explanationText(failures.sides),
