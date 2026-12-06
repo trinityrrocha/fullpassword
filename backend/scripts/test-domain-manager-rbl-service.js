@@ -30,6 +30,8 @@ async function run() {
   await ensureSecuritySchema();
   const migration = read('database/migrations/46_domain_manager_rbl.sql');
   await pg.exec(migration); await pg.exec(migration);
+  const phase0 = read('database/migrations/47_domain_manager_rbl_partial.sql');
+  await pg.exec(phase0); await pg.exec(phase0);
   for (const statement of DOMAIN_MANAGER_RBL_STATEMENTS) await pg.query(statement);
   await pg.query("INSERT INTO system_modules (module_key, enabled) VALUES ('domain_manager', TRUE) ON CONFLICT (module_key) DO UPDATE SET enabled = TRUE").catch(async () => pg.query("UPDATE system_modules SET enabled = TRUE WHERE module_key = 'domain_manager'"));
   for (let i = 1; i <= 8; i += 1) await pg.query("INSERT INTO dm_domains (name, source, active) VALUES ($1, 'manual', TRUE)", [`d${i}.example.com`]);
@@ -43,7 +45,9 @@ async function run() {
       looked.push([name, options.zones]);
       if (verdict === 'boom') throw new Error('resolver crashed');
       const listed = verdict === 'listed';
-      return { status: verdict, listed_count: listed ? 2 : 0, zones_total: options.zones.length, queries: 14, ips: [{ ip: '8.8.8.8', host: `mx.${name}` }],
+      const partial = verdict === 'partial';
+      return { status: verdict, complete: verdict === 'clean' || verdict === 'listed', partial_reasons: partial ? ['ZONE_BLOCKED'] : [], hosts_skipped: partial ? 2 : 0, ips_skipped: 0, review_codes: [],
+        listed_count: listed ? 2 : 0, zones_total: options.zones.length, queries: 14, ips: [{ ip: '8.8.8.8', host: `mx.${name}` }],
         results: listed ? [{ zone: 'zen.spamhaus.org', kind: 'ip', ip: '8.8.8.8', state: 'listed', code: '127.0.0.2' }] : [], blocked_zones: [], zones: options.zones, addresses_failed: false };
     }
   });
@@ -119,6 +123,32 @@ async function run() {
   const fresh = (await pg.query("INSERT INTO dm_domains (name, source, active) VALUES ('fresh.example.com', 'manual', TRUE) RETURNING id")).rows[0].id;
   verdict = 'inconclusive'; await service.checkRbl(fresh);
   assert.equal((await service.detail(fresh)).rbl.status, 'inconclusive');
+  verdict = 'clean';
+
+  // ---------- PARTIAL: an incomplete look-up is not "clean", and never wipes a listing ----------
+  const partialTarget = (await pg.query("INSERT INTO dm_domains (name, source, active) VALUES ('partial.example.com', 'manual', TRUE) RETURNING id")).rows[0].id;
+  const nextOf = async (id) => new Date((await pg.query('SELECT next_rbl_check_at FROM dm_domains WHERE id = $1', [id])).rows[0].next_rbl_check_at).getTime();
+  const changesOf = async (id) => (await service.detail(id)).changes.filter((c) => c.field === 'rbl_status').map((c) => [c.old_value, c.new_value]);
+  verdict = 'partial'; await service.checkRbl(partialTarget);
+  let partialDetail = (await service.detail(partialTarget)).rbl;
+  assert.deepEqual([partialDetail.status, partialDetail.complete, partialDetail.reasons, partialDetail.hosts_skipped], ['partial', false, ['ZONE_BLOCKED'], 2], 'stored as partial, with why');
+  assert.equal(await nextOf(partialTarget), now + 6 * HOUR, 'a partial look-up comes back sooner than a settled one');
+  verdict = 'clean'; await service.checkRbl(partialTarget);
+  partialDetail = (await service.detail(partialTarget)).rbl;
+  assert.deepEqual([partialDetail.status, partialDetail.complete, partialDetail.reasons], ['clean', true, []], 'a complete look-up replaces the partial one');
+  assert.deepEqual(await changesOf(partialTarget), [], 'partial -> clean is not a change of reputation');
+  verdict = 'partial'; await service.checkRbl(partialTarget);
+  assert.equal((await service.detail(partialTarget)).rbl.status, 'partial', 'a clean domain that is now only partly checked is shown as partial: it was not really clean');
+  assert.deepEqual(await changesOf(partialTarget), [], 'clean -> partial is not a change of reputation either');
+  verdict = 'listed'; await service.checkRbl(partialTarget);
+  assert.deepEqual(await changesOf(partialTarget), [['partial', 'listed']], 'a listing is always recorded, from whatever was known');
+  verdict = 'partial'; await service.checkRbl(partialTarget);
+  assert.deepEqual([(await service.detail(partialTarget)).rbl.status, await nextOf(partialTarget)], ['listed', now + 6 * HOUR], 'a partial look-up never replaces a listing: it stays until a complete answer, and is retried soon');
+  verdict = 'clean'; await service.checkRbl(partialTarget);
+  assert.deepEqual((await changesOf(partialTarget)).sort(), [['listed', 'clean'], ['partial', 'listed']], 'a complete look-up that no longer finds the listing is recorded (order aside: the clock does not move in this test)');
+  // rows written before the status existed (no detail) read as "completeness unknown", not as complete
+  await pg.query("UPDATE dm_rbl_checks SET detail = '{}'::jsonb WHERE domain_id = $1", [partialTarget]);
+  assert.equal((await service.detail(partialTarget)).rbl.complete, null);
   verdict = 'clean';
 
   // ---------- the manual look-up takes a domain from the ceiling too ----------

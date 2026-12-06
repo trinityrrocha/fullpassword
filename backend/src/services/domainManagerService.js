@@ -122,7 +122,7 @@ const createService = ({ whmSync = (actorId) => require('./spfblDomainsService')
         zones: Array.isArray(row.rbl_zones) ? row.rbl_zones.filter((zone) => RBL_ZONES.includes(zone)) : [...RBL_DEFAULT_ZONES],
         last_run_at: row.rbl_last_run_at ? new Date(row.rbl_last_run_at).toISOString() : null,
         today: { domains: Number(usage.domains), queries: Number(usage.queries) },
-        hours_options: [...RBL_HOURS], catalog: RBL_CATALOG.map((item) => ({ ...item }))
+        hours_options: [...RBL_HOURS], catalog: RBL_CATALOG.map(({ zone, name, kind, default: isDefault, note, available }) => ({ zone, name, kind, default: isDefault, available, ...(note ? { note } : {}) }))
       }
     };
   };
@@ -467,8 +467,15 @@ const createService = ({ whmSync = (actorId) => require('./spfblDomainsService')
     return ids;
   };
 
-  const rblChange = (previous, next) => (previous && previous.status !== next.status && previous.status !== 'inconclusive' && next.status !== 'inconclusive'
-    ? [{ field: 'rbl_status', old: previous.status, next: next.status }] : []);
+  // History records a change of REPUTATION: becoming listed (from whatever was known), a listing that is gone after a complete look-up, and the
+  // settled verdicts clean <-> no_ip. "partial" and "inconclusive" say the look-up was incomplete, not that the reputation changed, so on their
+  // own they never open or close a change.
+  const SETTLED = new Set(['clean', 'listed', 'no_ip']);
+  const rblChange = (previous, next) => {
+    if (!previous || previous.status === next.status) return [];
+    if (next.status === 'listed' || (SETTLED.has(previous.status) && SETTLED.has(next.status))) return [{ field: 'rbl_status', old: previous.status, next: next.status }];
+    return [];
+  };
 
   // Looks one domain up. `manual` is the button: it takes one domain from the daily ceiling like a scheduled one does.
   const checkRbl = async (id, { manual = false } = {}) => {
@@ -495,19 +502,24 @@ const createService = ({ whmSync = (actorId) => require('./spfblDomainsService')
         `INSERT INTO dm_rbl_usage (day, queries) VALUES ($1, $2) ON CONFLICT (day) DO UPDATE SET queries = dm_rbl_usage.queries + EXCLUDED.queries`, [today(now()), outcome.queries]);
       // A look-up that could not be settled (the lists refused, the resolver failed) must never replace a verdict the lists really gave: the last
       // known one stays, with its date, and the domain is tried again sooner. With no earlier verdict it is stored as inconclusive, so the list says so.
-      if (outcome.status === 'inconclusive' && previous && previous.status !== 'inconclusive') {
+      // A PARTIAL look-up (no listing seen, but part of the picture missing) replaces "clean" (that is the point: it was not really clean) but never
+      // a listing: an earlier listing stays until a complete look-up gives a conclusive answer.
+      const unsettledNow = outcome.status === 'inconclusive' || outcome.status === 'partial';
+      if (previous && ((outcome.status === 'inconclusive' && previous.status !== 'inconclusive') || (unsettledNow && previous.status === 'listed'))) {
         await queryable.query('UPDATE dm_domains SET next_rbl_check_at = $2 WHERE id = $1', [id, new Date(now() + RBL_RETRY_MS)]);
-        return { status: 'inconclusive', listed: 0, kept: true };
+        return { status: outcome.status, listed: 0, kept: true };
       }
       await queryable.query(
-        `INSERT INTO dm_rbl_checks (domain_id, checked_at, status, listed_count, zones_total, queries, ips, results)
-         VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb)
+        `INSERT INTO dm_rbl_checks (domain_id, checked_at, status, listed_count, zones_total, queries, ips, results, detail)
+         VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9::jsonb)
          ON CONFLICT (domain_id) DO UPDATE SET checked_at = EXCLUDED.checked_at, status = EXCLUDED.status, listed_count = EXCLUDED.listed_count, zones_total = EXCLUDED.zones_total,
-           queries = EXCLUDED.queries, ips = EXCLUDED.ips, results = EXCLUDED.results`,
-        [id, new Date(now()), outcome.status, outcome.listed_count, outcome.zones_total, outcome.queries, JSON.stringify(outcome.ips), JSON.stringify({ items: outcome.results, blocked_zones: outcome.blocked_zones, zones: outcome.zones, addresses_failed: outcome.addresses_failed })]);
+           queries = EXCLUDED.queries, ips = EXCLUDED.ips, results = EXCLUDED.results, detail = EXCLUDED.detail`,
+        [id, new Date(now()), outcome.status, outcome.listed_count, outcome.zones_total, outcome.queries, JSON.stringify(outcome.ips),
+          JSON.stringify({ items: outcome.results, blocked_zones: outcome.blocked_zones, zones: outcome.zones, addresses_failed: outcome.addresses_failed }),
+          JSON.stringify({ complete: outcome.complete === true, reasons: outcome.partial_reasons || [], hosts_skipped: outcome.hosts_skipped || 0, ips_skipped: outcome.ips_skipped || 0, review_codes: outcome.review_codes || [] })]);
       for (const change of rblChange(previous, outcome)) await queryable.query('INSERT INTO dm_changes (domain_id, field, old_value, new_value) VALUES ($1,$2,$3,$4)', [id, change.field, change.old, change.next]);
-      // An inconclusive look-up comes back sooner than a settled one.
-      const delay = outcome.status === 'inconclusive' ? RBL_RETRY_MS : settings.rbl.recheck_hours * 3600000;
+      // An inconclusive or partial look-up comes back sooner than a settled one.
+      const delay = unsettledNow ? RBL_RETRY_MS : settings.rbl.recheck_hours * 3600000;
       await queryable.query('UPDATE dm_domains SET next_rbl_check_at = $2 WHERE id = $1', [id, new Date(now() + delay)]);
       return { status: outcome.status, listed: outcome.listed_count };
     } finally {
@@ -516,11 +528,14 @@ const createService = ({ whmSync = (actorId) => require('./spfblDomainsService')
   };
 
   const getRbl = async (id) => {
-    const row = (await queryable.query('SELECT checked_at, status, listed_count, zones_total, queries, ips, results FROM dm_rbl_checks WHERE domain_id = $1', [id])).rows[0];
+    const row = (await queryable.query('SELECT checked_at, status, listed_count, zones_total, queries, ips, results, detail FROM dm_rbl_checks WHERE domain_id = $1', [id])).rows[0];
     if (!row) return null;
     const stored = row.results && !Array.isArray(row.results) ? row.results : { items: Array.isArray(row.results) ? row.results : [] };
     return { checked_at: row.checked_at, status: row.status, listed: Number(row.listed_count), zones: Number(row.zones_total), queries: Number(row.queries), ips: row.ips || [],
-      results: stored.items || [], blocked_zones: stored.blocked_zones || [], zones_checked: stored.zones || [], addresses_failed: stored.addresses_failed === true };
+      results: stored.items || [], blocked_zones: stored.blocked_zones || [], zones_checked: stored.zones || [], addresses_failed: stored.addresses_failed === true,
+      // Rows written before the "partial" status carry no detail: their completeness is unknown, not assumed.
+      complete: row.detail && typeof row.detail.complete === 'boolean' ? row.detail.complete : null, reasons: Array.isArray(row.detail?.reasons) ? row.detail.reasons : [],
+      hosts_skipped: Number(row.detail?.hosts_skipped || 0), ips_skipped: Number(row.detail?.ips_skipped || 0), review_codes: Array.isArray(row.detail?.review_codes) ? row.detail.review_codes : [] };
   };
 
   // Names only, for the picker of the user dialog (Super Admin). Bounded: the grant itself is limited to 100 domains.

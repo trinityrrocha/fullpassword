@@ -599,12 +599,13 @@ CREATE INDEX IF NOT EXISTS dm_domains_rbl_due_idx ON dm_domains (next_rbl_check_
 CREATE TABLE IF NOT EXISTS dm_rbl_checks (
     domain_id UUID PRIMARY KEY REFERENCES dm_domains(id) ON DELETE CASCADE,
     checked_at TIMESTAMP WITH TIME ZONE NOT NULL,
-    status VARCHAR(14) NOT NULL CHECK (status IN ('clean', 'listed', 'inconclusive', 'no_ip')),
+    status VARCHAR(14) NOT NULL CHECK (status IN ('clean', 'listed', 'partial', 'inconclusive', 'no_ip')),
     listed_count SMALLINT NOT NULL DEFAULT 0,
     zones_total SMALLINT NOT NULL DEFAULT 0,
     queries SMALLINT NOT NULL DEFAULT 0,
     ips JSONB NOT NULL DEFAULT '[]'::jsonb,
-    results JSONB NOT NULL DEFAULT '[]'::jsonb
+    results JSONB NOT NULL DEFAULT '[]'::jsonb,
+    detail JSONB NOT NULL DEFAULT '{}'::jsonb
 );
 CREATE TABLE IF NOT EXISTS dm_rbl_usage (
     day DATE PRIMARY KEY,

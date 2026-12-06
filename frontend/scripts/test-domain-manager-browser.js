@@ -48,7 +48,8 @@ const MAIL_BAD = { checked_at: '2026-11-26T15:00:00Z', name_exists: true, spf: {
 const DEFAULT_SELECTORS = ['default', 'google', 'selector1', 'selector2', 'k1'];
 const RBL_CATALOG = [
   { zone: 'zen.spamhaus.org', name: 'Spamhaus ZEN (SBL, XBL e PBL)', kind: 'ip', default: true, note: 'Recusa resolvedores públicos (Google, Cloudflare...): use um resolvedor próprio.' },
-  { zone: 'bl.spamcop.net', name: 'SpamCop', kind: 'ip', default: true }, { zone: 'dbl.spamhaus.org', name: 'Spamhaus DBL (domínios)', kind: 'domain', default: true }
+  { zone: 'bl.spamcop.net', name: 'SpamCop', kind: 'ip', default: true }, { zone: 'dbl.spamhaus.org', name: 'Spamhaus DBL (domínios)', kind: 'domain', default: true },
+  { zone: 'dyna.spamrats.com', name: 'SpamRats DYNA (IP dinâmico)', kind: 'ip', default: false, available: false, note: 'Exige chave de acesso do SpamRATS: indisponível até haver cadastro de credenciais.' }
 ];
 const RBL_LISTED = { checked_at: '2026-11-27T12:00:00Z', status: 'listed', listed: 1, zones: 3, queries: 9, ips: [{ ip: '203.0.113.7', host: 'mx.exemplo.com.br' }],
   results: [{ zone: 'zen.spamhaus.org', kind: 'ip', ip: '203.0.113.7', state: 'listed', code: '127.0.0.2' }, { zone: 'bl.spamcop.net', kind: 'ip', ip: '203.0.113.7', state: 'blocked', code: '127.255.255.254' }], blocked_zones: ['bl.spamcop.net'], zones_checked: ['zen.spamhaus.org', 'bl.spamcop.net', 'dbl.spamhaus.org'], addresses_failed: false };
@@ -437,7 +438,10 @@ try {
   await rblDialog.getByLabel('Máximo de domínios por dia').fill('10');
   assert.match(await rblDialog.innerText(), /passam até 10 domínios por dia/);
   const zoneBoxes = rblDialog.getByRole('list', { name: 'Listas consultadas' }).getByRole('checkbox');
-  assert.equal(await zoneBoxes.count(), 3); assert.deepEqual(await zoneBoxes.evaluateAll((items) => items.map((item) => item.checked)), [true, true, false]);
+  const unavailable = rblDialog.getByRole('checkbox', { name: /SpamRats DYNA/ });
+  assert.deepEqual([await unavailable.isDisabled(), await unavailable.isChecked()], [true, false], 'a list that needs credentials cannot be chosen');
+  assert.match(await rblDialog.innerText(), /Exige chave de acesso do SpamRATS/);
+  assert.equal(await zoneBoxes.count(), 4, 'the catalogue shows the unavailable list too'); assert.deepEqual(await zoneBoxes.evaluateAll((items) => items.map((item) => item.checked)), [true, true, false, false]);
   assert.match(await rblDialog.innerText(), /Recusa resolvedores públicos \(Google, Cloudflare\.\.\.\): use um resolvedor próprio\./);
   await rblDialog.getByLabel('Domínios por rodada').fill('0'); await rblDialog.getByRole('button', { name: 'Salvar' }).click();
   await rblDialog.getByRole('alert').filter({ hasText: 'Informe de 1 a 100 domínios por rodada' }).waitFor();
@@ -461,7 +465,7 @@ try {
   const rblSection = rblDetail.locator('[data-rbl-section]'); await rblSection.waitFor();
   const rblText = await rblSection.innerText();
   assert.match(rblText, /Listado em 1 de 3 listas/); assert.match(rblText, /Endereços verificados: 203\.0\.113\.7 \(mx\.exemplo\.com\.br\)/);
-  assert.match(rblText, /zen\.spamhaus\.org · 203\.0\.113\.7[\s\S]*Listado \(127\.0\.0\.2\)/); assert.match(rblText, /A lista recusou a consulta/);
+  assert.match(rblText, /zen\.spamhaus\.org · 203\.0\.113\.7[\s\S]*Listado \(127\.0\.0\.2\)/); assert.match(rblText, /Consulta recusada pela lista ou pelo servidor DNS \(127\.255\.255\.254\)/);
   assert.match(rblText, /Estas listas recusaram a consulta: bl\.spamcop\.net/);
   await rblSection.getByRole('button', { name: 'Verificar agora' }).click();
   await rblDetail.getByText('Reputação RBL', { exact: false }).first().waitFor();
@@ -469,6 +473,22 @@ try {
   state.rblFail = true; await rblSection.getByRole('button', { name: 'Verificar agora' }).click();
   await rblSection.getByRole('alert').filter({ hasText: 'O limite de 50 domínios por dia' }).waitFor();
   state.rblFail = false; await page.keyboard.press('Escape');
+  // A partial look-up is never shown as clean: amber marker with words, and the reasons in the detail.
+  const partialDomain = state.domains[1];
+  partialDomain.rbl = { checked_at: '2026-11-27T12:00:00Z', status: 'partial', listed: 0, zones: 3 };
+  RBL_DETAIL[partialDomain.id] = { checked_at: '2026-11-27T12:00:00Z', status: 'partial', listed: 0, zones: 3, queries: 9, ips: [{ ip: '203.0.113.8', host: 'mx.parcial.com.br' }], results: [{ zone: 'zen.spamhaus.org', kind: 'ip', ip: '203.0.113.8', state: 'blocked', code: '127.255.255.254', codes: ['127.255.255.254'] }, { zone: 'dbl.spamhaus.org', kind: 'domain', ip: null, state: 'unknown', code: '127.0.1.3', codes: ['127.0.1.3'] }], blocked_zones: ['zen.spamhaus.org'], zones_checked: [], addresses_failed: false, complete: false, reasons: ['ZONE_BLOCKED', 'CODE_UNKNOWN'], hosts_skipped: 2, ips_skipped: 0, review_codes: ['127.0.1.3'] };
+  await page.goto(`${origin}/__dm_fixture`);
+  const partialRow = page.locator('[data-domain-row]').filter({ hasText: partialDomain.name }).first();
+  const partialCell = partialRow.locator('[data-rbl-cell]');
+  assert.match(await partialCell.innerText(), /⚠[\s\S]*parcial/); assert.match(await partialCell.getAttribute('class'), /text-amber-800/); assert.doesNotMatch(await partialCell.innerText(), /limpo/);
+  await page.getByRole('button', { name: partialDomain.name, exact: true }).click();
+  const partialDetail = page.getByRole('dialog', { name: partialDomain.name }); await partialDetail.waitFor();
+  const partialText = await partialDetail.locator('[data-rbl-section]').innerText();
+  assert.match(partialText, /Verificação parcial/); assert.doesNotMatch(partialText, /\bLimpo\b/);
+  assert.match(partialText, /Não dá para dizer que o domínio está limpo/); assert.match(partialText, /alguma lista recusou a consulta; alguma lista devolveu um código não reconhecido; 2 servidores de e-mail ficaram sem verificação/);
+  assert.match(partialText, /Código não reconhecido \(127\.0\.1\.3\): não conta como listagem nem como limpo/);
+  await page.keyboard.press('Escape');
+  delete partialDomain.rbl; delete RBL_DETAIL[partialDomain.id];
   delete rblDomain.rbl; delete RBL_DETAIL[rblDomain.id]; state.rblOn = false;
   await page.goto(`${origin}/__dm_fixture`);
   assert.equal(await page.locator('[data-rbl-cell]').count(), 0, 'off again: the column is gone');
