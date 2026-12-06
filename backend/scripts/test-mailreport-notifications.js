@@ -126,6 +126,10 @@ async function run() {
   assert.match(built.text, /filial\.ribas@a\.example\.com -> microsoft@powerapps\.com \| Servidor do destinatário indisponível ou offline \| 187 erro\(s\)/i);
   assert.ok(built.html.includes('Com o seu servidor de envio está tudo certo') && built.html.includes('não é falha') === false || built.html.includes('Nenhum dos 189 erros do período indica problema no seu servidor'), 'tells the reader the server is fine when every error is on the recipient side');
   assert.match(built.text, /Nenhum dos 189 erros do período indica problema no seu servidor/);
+  assert.ok(built.html.includes('max-width:820px'), 'wider e-mail layout');
+  assert.ok(/white-space:nowrap;">\d{2}\/\d{2}\/\d{2} \d{2}:\d{2}<\/td>/.test(built.html), 'dates never wrap onto two lines');
+  assert.ok(/white-space:nowrap;"><strong>187<\/strong><\/td>/.test(built.html), 'counts stay on one line');
+  assert.ok(!built.html.includes('word-break:break-all'), 'no mid-word breaks forced on the text columns');
   assert.ok(built.html.includes('💀') && built.html.includes('🚫') && built.html.includes('⚠️'), 'icons of the Mail Report categories');
   assert.ok(!built.html.includes('superaxe') && !built.html.includes('bob@hotmail.com'), 'nothing outside the rule or the scope');
   assert.match(built.text, /ana@gmail\.com/);

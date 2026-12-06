@@ -20,7 +20,7 @@ const number = (n) => Number(n || 0).toLocaleString('pt-BR');
 
 const shell = ({ title, subtitle, body, footer }) => `<!doctype html><html lang="pt-BR"><body style="margin:0;padding:0;background:#f1f5f9;">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f1f5f9;"><tr><td align="center" style="padding:24px 12px;">
-<table role="presentation" width="640" cellpadding="0" cellspacing="0" style="max-width:640px;width:100%;background:#ffffff;border:1px solid ${COLORS.line};border-radius:10px;font-family:Arial,Helvetica,sans-serif;color:${COLORS.ink};">
+<table role="presentation" width="820" cellpadding="0" cellspacing="0" style="max-width:820px;width:100%;background:#ffffff;border:1px solid ${COLORS.line};border-radius:10px;font-family:Arial,Helvetica,sans-serif;color:${COLORS.ink};">
 <tr><td style="padding:22px 24px 8px 24px;"><div style="font-size:20px;font-weight:bold;">${escapeHtml(title)}</div><div style="font-size:13px;color:${COLORS.muted};padding-top:4px;">${escapeHtml(subtitle)}</div></td></tr>
 ${body}
 <tr><td style="padding:16px 24px 22px 24px;font-size:12px;color:${COLORS.muted};border-top:1px solid ${COLORS.line};">${footer}</td></tr>
@@ -45,9 +45,16 @@ const bar = (value, total, color) => {
   return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#e2e8f0;border-radius:4px;"><tr>${pct > 0 ? `<td width="${pct}%" height="10" style="background:${color};border-radius:4px;font-size:1px;line-height:10px;">&nbsp;</td>` : ''}<td height="10" style="font-size:1px;line-height:10px;">&nbsp;</td></tr></table>`;
 };
 
-const table = (headers, rows) => `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:1px solid ${COLORS.line};border-radius:8px;font-size:12px;">
-<tr>${headers.map((h) => `<th align="left" style="padding:7px 8px;background:${COLORS.soft};border-bottom:1px solid ${COLORS.line};color:${COLORS.muted};font-weight:bold;">${escapeHtml(h)}</th>`).join('')}</tr>
-${rows.map((row) => `<tr>${row.map((cell) => `<td valign="top" style="padding:7px 8px;border-bottom:1px solid ${COLORS.line};word-break:break-all;">${cell}</td>`).join('')}</tr>`).join('')}</table>`;
+// `kinds` says how each column behaves: "fit" never breaks (dates, counts, short labels), "addr" may break inside long addresses, and the
+// default "text" wraps between words. Dates that wrapped in two lines were the main complaint about the old layout.
+const CELL_STYLE = Object.freeze({
+  fit: 'white-space:nowrap;',
+  addr: 'word-break:normal;overflow-wrap:anywhere;',
+  text: 'word-break:normal;overflow-wrap:break-word;'
+});
+const table = (headers, rows, kinds = [], widths = []) => `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:1px solid ${COLORS.line};border-radius:8px;font-size:13px;">
+<tr>${headers.map((h, i) => `<th align="left"${widths[i] ? ` width="${widths[i]}"` : ''} style="padding:8px 10px;background:${COLORS.soft};border-bottom:1px solid ${COLORS.line};color:${COLORS.muted};font-weight:bold;${kinds[i] === 'fit' ? CELL_STYLE.fit : ''}">${escapeHtml(h)}</th>`).join('')}</tr>
+${rows.map((row) => `<tr>${row.map((cell, i) => `<td valign="top" style="padding:8px 10px;border-bottom:1px solid ${COLORS.line};${CELL_STYLE[kinds[i]] || CELL_STYLE.text}">${cell}</td>`).join('')}</tr>`).join('')}</table>`;
 
 // Every domain of the person, with its result in front: a problem list, "Sem problemas" or "Ainda não verificado".
 const reputationResult = (item) => (item.problems.length ? { icon: ICONS.failed, text: item.problems.join(' · ') } : item.checked === false ? { icon: ICONS.inexistencia, text: 'Ainda não verificado' } : { icon: ICONS.sent, text: 'Sem problemas' });
@@ -55,7 +62,7 @@ const reputationHtml = (reputation) => {
   if (!reputation) return '';
   if (reputation.items.length === 0) return section(`${ICONS.reputation} Reputação dos domínios`, emptyNote('Nenhum domínio seu no Domain Manager.'));
   const rows = reputation.items.slice(0, MAX_ROWS).map((item) => { const r = reputationResult(item); return [`<strong>${escapeHtml(item.domain)}</strong>`, `${r.icon} ${escapeHtml(r.text)}`]; });
-  return section(`${ICONS.reputation} Reputação dos domínios`, `${table(['Domínio', 'Reputação'], rows)}${reputation.items.length > MAX_ROWS ? `<div style="font-size:12px;color:${COLORS.muted};padding-top:6px;">E mais ${reputation.items.length - MAX_ROWS} domínio(s). Veja todos no Domain Manager.</div>` : ''}`);
+  return section(`${ICONS.reputation} Reputação dos domínios`, `${table(['Domínio', 'Reputação'], rows, ['addr', 'text'])}${reputation.items.length > MAX_ROWS ? `<div style="font-size:12px;color:${COLORS.muted};padding-top:6px;">E mais ${reputation.items.length - MAX_ROWS} domínio(s). Veja todos no Domain Manager.</div>` : ''}`);
 };
 const reputationText = (reputation) => {
   if (!reputation) return [];
@@ -100,8 +107,8 @@ const buildDigest = ({ data, manual = false }) => {
   const blockedRows = blocked.items.slice(0, MAX_ROWS).map((i) => [escapeHtml(stamp(i.at)), escapeHtml(oneLine(i.sender)), escapeHtml(oneLine(i.recipient)), `${CATEGORY_ICON[i.category] || ICONS.blocked} ${escapeHtml(CATEGORY_LABEL[i.category] || 'Bloqueado')}`]);
   const body = [
     hasMailreport ? `<tr><td style="padding:10px 20px 0 20px;">${tiles}</td></tr>` : '',
-    hasMailreport ? section(`${ICONS.failed} Falhas no envio`, failureRows.length ? `${explanationHtml(failures.sides)}${table(['Remetente → Destinatário', 'Motivo', 'Erros', 'Última'], failureRows)}${(failures.groups ?? failures.items.length) > failureRows.length ? `<div style="font-size:12px;color:${COLORS.muted};padding-top:6px;">Mostrando ${failureRows.length} de ${number(failures.groups ?? failures.items.length)} combinações de remetente e destinatário (${number(failures.total)} erros no total${failures.truncated ? '; a leitura foi limitada' : ''}).</div>` : ''}` : emptyNote('Nenhuma falha de envio no período.')) : '',
-    hasMailreport ? section(`${ICONS.blocked} Bloqueados que podem ser válidos`, `${blockedRows.length ? `${table(['Quando', 'Remetente', 'Destinatário', 'Situação'], blockedRows)}${blocked.total > blockedRows.length ? `<div style="font-size:12px;color:${COLORS.muted};padding-top:6px;">Mostrando ${blockedRows.length} de ${number(blocked.total)}${blocked.truncated ? ' (a leitura foi limitada)' : ''}.</div>` : ''}` : emptyNote('Nenhum bloqueio de remetente possivelmente válido no período.')}<div style="font-size:11px;color:${COLORS.muted};padding-top:6px;">Entram aqui só caixas de pessoas ou departamentos de provedores conhecidos (Gmail, Outlook, Yahoo, UOL, Terra…) ou do domínio principal de uma empresa (.com.br, .com, .net, .org…). Disparos em massa, bounces e endereços automáticos ficam de fora. Se algum for legítimo, solicite a revisão no Mail Report.</div>`) : '',
+    hasMailreport ? section(`${ICONS.failed} Falhas no envio`, failureRows.length ? `${explanationHtml(failures.sides)}${table(['Remetente → Destinatário', 'Motivo', 'Erros', 'Última'], failureRows, ['addr', 'text', 'fit', 'fit'], ['46%', '', '', ''])}${(failures.groups ?? failures.items.length) > failureRows.length ? `<div style="font-size:12px;color:${COLORS.muted};padding-top:6px;">Mostrando ${failureRows.length} de ${number(failures.groups ?? failures.items.length)} combinações de remetente e destinatário (${number(failures.total)} erros no total${failures.truncated ? '; a leitura foi limitada' : ''}).</div>` : ''}` : emptyNote('Nenhuma falha de envio no período.')) : '',
+    hasMailreport ? section(`${ICONS.blocked} Bloqueados que podem ser válidos`, `${blockedRows.length ? `${table(['Quando', 'Remetente', 'Destinatário', 'Situação'], blockedRows, ['fit', 'addr', 'addr', 'fit'])}${blocked.total > blockedRows.length ? `<div style="font-size:12px;color:${COLORS.muted};padding-top:6px;">Mostrando ${blockedRows.length} de ${number(blocked.total)}${blocked.truncated ? ' (a leitura foi limitada)' : ''}.</div>` : ''}` : emptyNote('Nenhum bloqueio de remetente possivelmente válido no período.')}<div style="font-size:11px;color:${COLORS.muted};padding-top:6px;">Entram aqui só caixas de pessoas ou departamentos de provedores conhecidos (Gmail, Outlook, Yahoo, UOL, Terra…) ou do domínio principal de uma empresa (.com.br, .com, .net, .org…). Disparos em massa, bounces e endereços automáticos ficam de fora. Se algum for legítimo, solicite a revisão no Mail Report.</div>`) : '',
     reputationHtml(reputation)
   ].join('\n');
   const subjectParts = [];
