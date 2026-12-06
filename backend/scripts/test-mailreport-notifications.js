@@ -9,7 +9,6 @@ Object.assign(process.env, {
   APP_ORIGIN: 'https://example.invalid', SUPER_ADMIN_EMAIL: 'admin@example.invalid', NODE_ENV: 'production', BACKEND_APP_COMMIT: 'a'.repeat(40)
 });
 const read = (relativePath) => fs.readFileSync(path.join(__dirname, '../..', relativePath), 'utf8');
-const { isPossiblyValidSender } = require('../src/services/mailreportValidSenders');
 const { createService, NotificationError } = require('../src/services/mailreportNotificationService');
 const { buildDigest, buildWeekly } = require('../src/services/mailreportReportBuilder');
 
@@ -17,10 +16,31 @@ const id = (n) => `00000000-0000-0000-0000-${String(n).padStart(12, '0')}`;
 const ADMIN = id(1); const ALICE = id(2); const GONE = id(3); const NOACCESS = id(4);
 
 async function run() {
+  // Acceptance list from the real report: only these two senders are legitimate; every other one is spam, bounce (VERP), SES or bulk-mail host.
+  const { isLegitimateBlockedEmail, dedupeAddresses } = require('../src/services/mailreportValidSenders');
+  const LEGIT = ['elisandra@cirurgicasantacruz.com.br', 'financeiro@advocaciasma.com.br'];
+  const REJECT = [
+    'ib_bounces-ecommerce=gauchapecas.com.br@ib82541.mail.insightsforb2b.com', 'envio1@support1.stw-art.com',
+    'rpainel2-gzkeaf-filialchapceu=gauchapecas.com.br@k2sryq.muitolindoisso.com.br', '010101a24b519baa-3f60bdaf-107d-4bce-ad80-48189ad7d585-000000@mail.grupor7.com',
+    'no_reply@mxout.abrabadoaviator.com', 'rpainel2-zjwtfp-filialchapceu=gauchapecas.com.br@ozhmnz.garantidopravoce.com.br', 'rpainel-eduarda.borges@64ix.preparadoja.com.br',
+    'aaron.chan@relay-005.mirellantis.com', 'olivia@smtp-009.copperridgenetworks.com', 'csmith@mta-008.volkbook.com', 'jallen@new.hotcgmg.com',
+    'william@mx-003.frontierdatalink.com', 'timothy@smtp-002.mirellantis.com', '010101a249556b95-e3ef627e-38f3-462c-a978-8992bbd3d3c6-000000@mail.registracompagamentos.c…',
+    'no_reply@delivery.scrumconsultoria.com.br', 'envio7@kurama7.huazaokeji.com', 'rpainel2-3eydvu-marco=gauchapecas.com.br@lsug2q.muitolindoisso.com.br',
+    'rpainel2-emgjrk-daniel=gauchapecas.com.br@ufgh5m.muitolindoisso.com.br', 'rpainel-nicolas.pereira@gao2.preparadoja.com.br',
+    'rpainel2-04uc8u-daniel=gauchapecas.com.br@ke3pst.garantidopravoce.com.br', 'envio2@support2.stw-art.com', 'noreply@construtiva.co'
+  ];
+  for (const ok of LEGIT) assert.equal(isLegitimateBlockedEmail(ok), true, ok);
+  for (const bad of REJECT) assert.equal(isLegitimateBlockedEmail(bad), false, bad);
+  assert.deepEqual([...LEGIT, ...REJECT].filter(isLegitimateBlockedEmail), LEGIT, 'only the two legitimate senders survive the whole list');
+  // normalization, syntax, root domains and providers
+  assert.equal(isLegitimateBlockedEmail('  Elisandra@CirurgicasantaCruz.com.br '), true, 'trim and lower-case first');
+  for (const ok of ['x@gmail.com', 'X@Hotmail.com.br', 'maria@uol.com.br', 'a@stw-art.com', 'a@x.gov.br', 'a@x.io', 'a@loja.net.br', 'a@empresa.me']) assert.equal(isLegitimateBlockedEmail(ok), true, ok);
+  for (const bad of ['a@mail.uol.com.br', 'a@sub.proton.me', 'a@abs.superaxe.cfd', 'a@x.forum', 'a@x.xyz', 'a@x.com.evil.top', 'a@x.com.br.evil.top', 'semarroba', '', null, undefined, 'a@com', 'a@.com', 'a@b@c.com',
+    'a@-x.com', 'a..b@x.com', '.a@x.com', 'a@x.c…', 'postmaster@x.com', 'mailer-daemon@x.com.br', 'bounces-1@x.com', 'bounce@x.com', 'naoresponda@x.com.br', 'nao-responda@x.com.br', 'no-reply@x.com', 'envio12@x.com.br', 'a=b@x.com',
+    `${'ab12cd34-'.repeat(6)}x@x.com`]) assert.equal(isLegitimateBlockedEmail(bad), false, String(bad));
+  assert.equal(isLegitimateBlockedEmail('envios@x.com.br'), true, '"envios" is not "envio" plus digits');
+  assert.deepEqual(dedupeAddresses([{ s: 'A@x.com' }, { s: ' a@X.com ' }, { s: 'b@x.com' }, { s: '' }], (i) => i.s).map((i) => i.s), ['A@x.com', 'b@x.com'], 'duplicates removed case-insensitively');
   // --- The list of senders that may be real people or businesses.
-  for (const ok of ['x@gmail.com', 'X@Hotmail.com.br', 'a@mail.uol.com.br', 'bounce=a.com.br@ib82541.mail.insightsforb2b.com', 'a@stw-art.com', 'a@x.gov.br', 'a@x.io', 'a@sub.proton.me', 'a@loja.net.br']) assert.equal(isPossiblyValidSender(ok), true, ok);
-  for (const bad of ['a@abs.superaxe.cfd', 'a@prod.kervani.online', 'a@x.forum', 'a@x.xyz', 'a@x.shop', 'a@x.com.evil.top', 'semarroba', '', null, 'a@notgmail.org.zz', 'a@.com']) assert.equal(isPossiblyValidSender(bad), false, String(bad));
-  assert.equal(isPossiblyValidSender('a@com'), false, 'a bare suffix is not a domain');
 
   const pg = new PGlite({ extensions: { uuid_ossp } });
   await pg.exec(read('database/init.sql'));
