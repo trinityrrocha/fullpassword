@@ -23,7 +23,7 @@ const SSL_LABELS = Object.freeze({ valid: 'Válido', expired: 'Vencido', invalid
 const FIELD_LABELS = Object.freeze({ rbl_status: 'Reputação RBL', expires_on: 'Vencimento', nameservers: 'Servidores DNS', dnssec: 'DNSSEC', rdap_statuses: 'Status do registro', ssl_state: 'Certificado SSL', registrar: 'Registrador', spf_status: 'SPF', spf_record: 'Registro SPF', dmarc_status: 'DMARC', dmarc_policy: 'Política DMARC', dkim_status: 'DKIM' });
 const MAIL_STATUS_LABELS = Object.freeze({ ok: 'Válido', warning: 'Aviso', fail: 'Falha', absent: 'Ausente', not_found: 'Não encontrado', inconclusive: 'Inconclusivo' });
 // Reputation in block lists (RBL): the verdict of the last look-up.
-export const RBL_LABELS = Object.freeze({ clean: 'Limpo', listed: 'Listado', inconclusive: 'Sem resposta', no_ip: 'Sem endereço' });
+export const RBL_LABELS = Object.freeze({ clean: 'Limpo', listed: 'Listado', partial: 'Verificação parcial', inconclusive: 'Sem resposta', no_ip: 'Sem endereço' });
 const VALUE_LABELS = Object.freeze({ true: 'ativo', false: 'desativado', ...SSL_LABELS, ...MAIL_STATUS_LABELS, ...RBL_LABELS });
 
 export const lookupLabel = (snapshot) => (snapshot ? LOOKUP_LABELS[snapshot.lookup_status] || 'Consultado' : 'Aguardando consulta');
@@ -162,15 +162,36 @@ export const syncSummary = (result) => {
 };
 
 // The marker of the block-list reputation in the list: a glyph AND words, never only a colour.
-const RBL_MARKS = Object.freeze({ clean: '✓', listed: '✗', inconclusive: '…', no_ip: '—' });
-const RBL_TONES = Object.freeze({ clean: 'ok', listed: 'danger', inconclusive: 'muted', no_ip: 'muted' });
+const RBL_MARKS = Object.freeze({ clean: '✓', listed: '✗', partial: '⚠', inconclusive: '…', no_ip: '—' });
+const RBL_TONES = Object.freeze({ clean: 'ok', listed: 'danger', partial: 'warning', inconclusive: 'muted', no_ip: 'muted' });
 export const rblMarker = (rbl) => {
   if (!rbl) return { mark: '·', status: 'Não verificado', text: 'não verificado', tone: 'muted', title: 'Reputação RBL: ainda não verificada' };
   const status = RBL_LABELS[rbl.status] || 'Não verificado';
-  const text = rbl.status === 'listed' ? `${rbl.listed} ${rbl.listed === 1 ? 'lista' : 'listas'}` : rbl.status === 'clean' ? 'limpo' : rbl.status === 'inconclusive' ? 'sem resposta' : rbl.status === 'no_ip' ? 'sem IP' : '';
-  return { mark: RBL_MARKS[rbl.status] || '·', status, text, tone: RBL_TONES[rbl.status] || 'muted', title: `Reputação RBL: ${status}${rbl.status === 'listed' ? ` (${rbl.listed} de ${rbl.zones} listas)` : rbl.zones ? ` (${rbl.zones} listas consultadas)` : ''}` };
+  const text = rbl.status === 'listed' ? `${rbl.listed} ${rbl.listed === 1 ? 'lista' : 'listas'}` : rbl.status === 'clean' ? 'limpo' : rbl.status === 'partial' ? 'parcial' : rbl.status === 'inconclusive' ? 'sem resposta' : rbl.status === 'no_ip' ? 'sem IP' : '';
+  const incomplete = rbl.status === 'partial' || (rbl.status === 'listed' && rbl.complete === false);
+  return { mark: RBL_MARKS[rbl.status] || '·', status, text, tone: RBL_TONES[rbl.status] || 'muted', title: `Reputação RBL: ${status}${rbl.status === 'listed' ? ` (${rbl.listed} de ${rbl.zones} listas)` : rbl.zones ? ` (${rbl.zones} listas consultadas)` : ''}${incomplete ? '; a verificação não foi completa' : ''}` };
 };
-const RBL_ERRORS = Object.freeze({ ETIMEOUT: 'sem resposta (tempo esgotado)', ESERVFAIL: 'o servidor DNS falhou', ECONNREFUSED: 'o servidor DNS recusou a conexão', BAD_ANSWER: 'resposta inesperada da lista', DNS_BUDGET: 'limite de consultas do domínio' });
-export const rblResultText = (item) => (item.state === 'listed' ? `Listado${item.code ? ` (${item.code})` : ''}` : item.state === 'blocked' ? 'A lista recusou a consulta' : (RBL_ERRORS[item.code] || `Falha na consulta${item.code ? ` (${item.code})` : ''}`));
+const RBL_ERRORS = Object.freeze({ ETIMEOUT: 'sem resposta (tempo esgotado)', ESERVFAIL: 'o servidor DNS falhou', ECONNREFUSED: 'o servidor DNS recusou a consulta', BAD_ANSWER: 'resposta inesperada da lista', DNS_BUDGET: 'limite de consultas do domínio' });
+const codesOf = (item) => (Array.isArray(item.codes) && item.codes.length > 0 ? item.codes : item.code ? [item.code] : []);
+export const rblResultText = (item) => {
+  const codes = codesOf(item).join(', ');
+  if (item.state === 'listed') return `Listado${codes ? ` (${codes})` : ''}`;
+  if (item.state === 'blocked') return `Consulta recusada pela lista ou pelo servidor DNS${codes ? ` (${codes})` : ''}`;
+  if (item.state === 'unknown') return `Código não reconhecido${codes ? ` (${codes})` : ''}: não conta como listagem nem como limpo`;
+  if (item.state === 'invalid') return `Resposta inválida da lista${codes ? ` (${codes})` : ''}`;
+  return RBL_ERRORS[item.code] || `Falha na consulta${item.code ? ` (${item.code})` : ''}`;
+};
+// Why a look-up is not complete, in words (the reasons come from the backend; unknown ones are ignored, never shown raw).
+const RBL_PARTIAL_REASONS = Object.freeze({
+  ZONE_BLOCKED: 'alguma lista recusou a consulta', ZONE_ERROR: 'o servidor DNS não respondeu para alguma lista', CODE_UNKNOWN: 'alguma lista devolveu um código não reconhecido',
+  ANSWER_INVALID: 'alguma lista devolveu uma resposta inválida', ADDRESS_LOOKUP_FAILED: 'o endereço de algum servidor de e-mail não pôde ser obtido'
+});
+export const rblPartialReasons = (rbl) => {
+  if (!rbl) return [];
+  const reasons = (rbl.reasons || []).filter((code) => RBL_PARTIAL_REASONS[code]).map((code) => RBL_PARTIAL_REASONS[code]);
+  if (rbl.hosts_skipped > 0) reasons.push(`${rbl.hosts_skipped} ${rbl.hosts_skipped === 1 ? 'servidor de e-mail ficou' : 'servidores de e-mail ficaram'} sem verificação (há um limite por domínio)`);
+  if (rbl.ips_skipped > 0) reasons.push(`${rbl.ips_skipped} ${rbl.ips_skipped === 1 ? 'endereço ficou' : 'endereços ficaram'} sem verificação (há um limite por domínio)`);
+  return reasons;
+};
 // How many domains the settings let through in a day: the rounds of the day (24 / interval) times the batch, never past the daily ceiling.
 export const rblDailyCapacity = ({ batch_size: batch, interval_hours: hours, domains_per_day: perDay }) => Math.min(Number(perDay) || 0, Math.floor(24 / (Number(hours) || 24)) * (Number(batch) || 0));

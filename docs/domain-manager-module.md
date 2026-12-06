@@ -86,9 +86,23 @@ própria em Node desse protocolo público, **sem usar código do check_rbl** (el
 
 - **Quem é verificado**: os servidores de e-mail (MX, até 5) de cada domínio ativo e seus endereços IPv4 públicos (até 6; um domínio sem MX usa o próprio domínio; endereços
   privados e reservados nunca são consultados). Só as listas escolhidas na configuração são consultadas, e só as do catálogo.
-- **Resultado por domínio**: *Limpo*, *Listado* (com a lista, o endereço e o código), *Sem resposta* (nada pôde ser dito) ou *Sem endereço*. Uma lista que **recusa** a consulta
-  (o Spamhaus responde 127.255.255.252/254/255 a resolvedores públicos e a uso excessivo) **não** é "listado" nem "limpo": aparece como "recusou a consulta". Um resultado
-  que não pôde ser decidido **nunca substitui** um veredito que as listas deram: o último continua, com a data, e o domínio é tentado de novo em 6 horas.
+- **Resultado por domínio**: *Limpo*, *Listado* (com a lista, o endereço e **todos** os códigos devolvidos), *Verificação parcial*, *Sem resposta* ou *Sem endereço*.
+  **Limpo só aparece quando todas as listas escolhidas responderam de forma conclusiva, para todos os endereços verificados**. Se alguma lista recusou a consulta ou falhou, um
+  servidor de e-mail ficou sem endereço, a lista de servidores ou de endereços foi truncada pelos limites, ou uma lista devolveu um código que o catálogo não reconhece, o resultado é
+  **Verificação parcial** (símbolo ⚠ e a razão em palavras no detalhe), mesmo que outras listas tenham respondido "limpo". *Sem resposta* é quando nenhuma consulta foi conclusiva.
+  Uma listagem encontrada continua *Listado*, com a indicação de que a verificação não foi completa. Um resultado parcial ou sem resposta **nunca substitui uma listagem** já
+  conhecida (ela fica até uma verificação completa dar resposta conclusiva) e o domínio é tentado de novo em 6 horas. O histórico (*Mudanças detectadas*) registra a passagem a *Listado*
+  e a saída dela; "parcial" e "sem resposta" não são mudanças de reputação.
+- **Como as respostas são lidas** (por lista; `backend/src/services/domainManagerRbl.js`): todos os registros A de uma resposta são lidos, não só o primeiro. Um nome que não existe é
+  "não listado" (a única resposta de "limpo"). Todo o intervalo `127.255.255.0/24` é aviso de erro (Spamhaus: consulta por resolvedor público, excesso de consultas, chave, erro de
+  digitação) e **nunca** é listagem; o código de erro vence qualquer outro que venha junto. A resposta `REFUSED` do DNS (o SPFBL a usa acima de 10 consultas por segundo) é recusa.
+  Spamhaus ZEN (127.0.0.2 SBL, .3 CSS, .4 XBL, .9 SBL DROP, .10 e .11 PBL), Spamhaus DBL (somente `127.0.1.x`: .2, .4, .5, .6 e .102 a .106; `127.0.1.255` é erro por consulta de IP; resposta
+  fora de `127.0.1.0/24` é inválida) e SPFBL (127.0.0.2 a .5) têm tabela de códigos documentada: um código fora dela é **desconhecido** (para revisão: não é listagem, não é "limpo", nunca
+  confirma uma remoção). Para as listas cuja tabela não foi confirmada em fonte oficial (SpamCop, Barracuda, DroneBL, PSBL), qualquer resposta em `127.0.0.0/8` fora do intervalo de erro é lida
+  como listagem (convenção do RFC 5782).
+- **SpamRATS** (DYNA, NOPTR, SPAM): continua no catálogo, **mas indisponível**: a consulta exige uma chave de acesso no nome (`<chave>.dyna.spamrats.com`) e o FullPassword ainda não guarda
+  credenciais por lista. Não pode ser escolhida nem consultada, mesmo que apareça numa configuração antiga, até haver credenciais válidas.
+- **Sem procedimento de remoção**: o FullPassword não mostra links nem instruções de remoção de listas. Os procedimentos só entrarão no catálogo depois de validados em fonte oficial.
 - **Coluna RBL** na lista (marcador com símbolo e palavras), seção no detalhe do domínio (endereços verificados e respostas das listas) e uma linha em *Mudanças detectadas*
   quando o veredito passa de limpo a listado ou o contrário. Super Admin vê o botão *Verificar agora* no detalhe.
 - **Limites para não estourar o limite de consultas das listas** (todos nas configurações): *domínios por rodada* (1 a 100; os verificados há mais tempo primeiro),
@@ -97,5 +111,8 @@ própria em Node desse protocolo público, **sem usar código do check_rbl** (el
   com os valores escolhidos e o uso de hoje (domínios e consultas). A verificação manual também gasta um domínio do teto diário (HTTP 409 ao esgotar).
   Cada domínio usa até cerca de 60 consultas DNS (limite interno de 400 por verificação).
 - **Resolvedor DNS**: o Spamhaus e outras listas **bloqueiam resolvedores públicos** (Google, Cloudflare) e resolvedores abertos. Use o DNS do próprio servidor ou um resolvedor local
-  na seção *Servidores DNS* das configurações (as mesmas que as verificações de SPF/DKIM/DMARC usam). O Barracuda exige cadastrar gratuitamente o IP do resolvedor no site deles.
+  na seção *Servidores DNS* das configurações (as mesmas que as verificações de SPF/DKIM/DMARC usam). Confira as condições de uso de cada lista no site dela (limites de consulta e cadastro); no Barracuda os requisitos não foram confirmados em fonte oficial.
   Um container Unbound dentro do compose continua como item à parte do roteiro.
+- **Banco e backup**: migration `46_domain_manager_rbl.sql` (tabelas `dm_rbl_checks` e `dm_rbl_usage`) e `47_domain_manager_rbl_partial.sql` (status `partial` na restrição de `dm_rbl_checks` e a coluna `detail`);
+  ambas aditivas e repetíveis. As duas tabelas entram nos backups V1 e V2, no Backup Nuvem e na restauração, como **opcionais**: um pacote feito antes delas não as tem e a restauração o
+  aceita sem apagar o que está configurado. As linhas gravadas antes da migration 47 continuam válidas; sem o campo `detail`, a completude delas é desconhecida (não é presumida).

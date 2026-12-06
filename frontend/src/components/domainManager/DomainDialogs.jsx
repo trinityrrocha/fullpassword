@@ -3,7 +3,7 @@ import { X } from 'lucide-react';
 import FormDialog from '../FormDialog';
 import { addDomain, checkDomainRbl, getDomainAlerts, getDomainDetail, getDomainMailSettings, importDomains, saveDomainAlerts, saveDomainMailSettings, saveDomainSettings } from '../../services/domainManagerService';
 import { describeError, formatDateTime, formatDay, formatIsoDateTime } from '../../utils/spfbl';
-import { RBL_LABELS, mailSectionStatus, rblDailyCapacity, rblMarker, rblResultText, DKIM_SELECTOR_LIMIT, DOMAIN_SELECTOR_LIMIT, MAX_ALERT_EMAILS, MAX_IMPORT, mailMarker, mailMessages, mailStatusLabel, parseSelectorList, parseServerList, selectorProblems, serverProblems, SOURCE_LABELS, canSaveAlerts, isValidEmail, changeValue, dnssecLabel, errorLabel, expiryInfo, fieldLabel, lookupLabel, parseDomainList, sslLabel, TONE_CLASSES } from '../../utils/domainManager';
+import { RBL_LABELS, mailSectionStatus, rblDailyCapacity, rblMarker, rblPartialReasons, rblResultText, DKIM_SELECTOR_LIMIT, DOMAIN_SELECTOR_LIMIT, MAX_ALERT_EMAILS, MAX_IMPORT, mailMarker, mailMessages, mailStatusLabel, parseSelectorList, parseServerList, selectorProblems, serverProblems, SOURCE_LABELS, canSaveAlerts, isValidEmail, changeValue, dnssecLabel, errorLabel, expiryInfo, fieldLabel, lookupLabel, parseDomainList, sslLabel, TONE_CLASSES } from '../../utils/domainManager';
 
 const fieldClass = 'w-full rounded-md border border-slate-300 bg-white px-2.5 py-2 text-sm outline-hidden focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200';
 const primaryButton = 'rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-60';
@@ -218,8 +218,8 @@ export function SettingsDialog({ settings, onClose, onSaved }) {
                 <ul aria-label="Listas consultadas" className="grid gap-1 sm:grid-cols-2">
                   {(rblSaved.catalog || []).map((item) => (
                     <li key={item.zone}>
-                      <label className="flex items-start gap-2 text-sm text-slate-700">
-                        <input type="checkbox" checked={rblZones.includes(item.zone)} onChange={(event) => setRblZones((current) => (event.target.checked ? [...current, item.zone] : current.filter((zone) => zone !== item.zone)))} className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600" />
+                      <label className={`flex items-start gap-2 text-sm ${item.available === false ? 'text-slate-500' : 'text-slate-700'}`}>
+                        <input type="checkbox" disabled={item.available === false} checked={item.available !== false && rblZones.includes(item.zone)} onChange={(event) => setRblZones((current) => (event.target.checked ? [...current, item.zone] : current.filter((zone) => zone !== item.zone)))} className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600" />
                         <span><span className="font-medium text-slate-900">{item.name}</span> <span className="text-xs text-slate-500">({item.zone})</span>{item.note && <span className="block text-xs text-slate-600">{item.note}</span>}</span>
                       </label>
                     </li>
@@ -315,12 +315,17 @@ function RblSection({ rbl, enabled, canCheck, busy, error, onCheck }) {
       {error && <p role="alert" className={`${errorBox} mt-2`}>{error}</p>}
       {!rbl ? <p className="mt-1 text-sm text-slate-600">{enabled ? 'Ainda não verificado: a verificação segue o agendamento das configurações.' : 'A verificação em listas de bloqueio está desligada nas configurações.'}</p> : (
         <div className="mt-1 space-y-2 text-sm">
-          <p className={`${rbl.status === 'listed' ? 'text-red-800' : rbl.status === 'clean' ? 'text-green-800' : 'text-slate-700'} font-medium`}>
+          <p className={`${rbl.status === 'listed' ? 'text-red-800' : rbl.status === 'clean' ? 'text-green-800' : rbl.status === 'partial' ? 'text-amber-800' : 'text-slate-700'} font-medium`}>
             <span aria-hidden="true">{marker.mark} </span>{RBL_LABELS[rbl.status]}{rbl.status === 'listed' ? ` em ${rbl.listed} de ${rbl.zones} listas` : rbl.status === 'clean' ? ` (${rbl.zones} listas consultadas)` : ''}
             <span className="font-normal text-slate-600"> · {formatDateTime(rbl.checked_at)}</span>
           </p>
           {rbl.ips.length > 0 && <p className="text-slate-700">Endereços verificados: {rbl.ips.map((item) => `${item.ip} (${item.host})`).join(', ')}.</p>}
           {rbl.status === 'no_ip' && <p className="text-slate-600">O domínio não tem servidor de e-mail com endereço público para consultar.</p>}
+          {(rbl.status === 'partial' || rbl.complete === false) && rblPartialReasons(rbl).length > 0 && (
+            <p role="note" data-rbl-partial className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-amber-900">
+              {rbl.status === 'listed' ? 'A verificação não foi completa' : 'Não dá para dizer que o domínio está limpo: a verificação não foi completa'}: {rblPartialReasons(rbl).join('; ')}.
+            </p>
+          )}
           {rbl.blocked_zones?.length > 0 && <p role="note" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-amber-900">Estas listas recusaram a consulta: {rbl.blocked_zones.join(', ')}. Elas bloqueiam resolvedores públicos; use o DNS do próprio servidor ou um resolvedor local nas configurações.</p>}
           {rbl.results.length > 0 && (
             <ul aria-label="Respostas das listas" className="divide-y divide-slate-100 rounded-md border border-slate-200">

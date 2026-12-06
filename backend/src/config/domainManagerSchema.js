@@ -148,7 +148,11 @@ const DOMAIN_MANAGER_RBL_STATEMENTS = [
 )`,
   `ALTER TABLE dm_changes DROP CONSTRAINT IF EXISTS dm_changes_field_check`,
   `ALTER TABLE dm_changes ADD CONSTRAINT dm_changes_field_check CHECK (field IN
-    ('expires_on', 'nameservers', 'dnssec', 'rdap_statuses', 'ssl_state', 'registrar', 'spf_status', 'spf_record', 'dmarc_status', 'dmarc_policy', 'dkim_status', 'rbl_status'))`
+    ('expires_on', 'nameservers', 'dnssec', 'rdap_statuses', 'ssl_state', 'registrar', 'spf_status', 'spf_record', 'dmarc_status', 'dmarc_policy', 'dkim_status', 'rbl_status'))`,
+  // Migration 47 (Phase 0): the "partial" status and the detail of an incomplete look-up.
+  `ALTER TABLE dm_rbl_checks ADD COLUMN IF NOT EXISTS detail JSONB NOT NULL DEFAULT '{}'::jsonb`,
+  `ALTER TABLE dm_rbl_checks DROP CONSTRAINT IF EXISTS dm_rbl_checks_status_check`,
+  `ALTER TABLE dm_rbl_checks ADD CONSTRAINT dm_rbl_checks_status_check CHECK (status IN ('clean', 'listed', 'partial', 'inconclusive', 'no_ip'))`
 ];
 
 const ensureDomainManagerSchema = async (client) => {

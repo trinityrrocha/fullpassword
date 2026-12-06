@@ -180,7 +180,16 @@ assert.match(dm.rblMarker(rbl('listed', { listed: 2 })).title, /2 de 5 listas/);
 assert.deepEqual([dm.rblMarker(rbl('inconclusive')).text, dm.rblMarker(rbl('inconclusive')).tone, dm.rblMarker(rbl('no_ip')).text], ['sem resposta', 'muted', 'sem IP'], 'an unsettled look-up is not shown as clean or as listed');
 assert.deepEqual([dm.fieldLabel('rbl_status'), dm.changeValue('rbl_status', 'clean'), dm.changeValue('rbl_status', 'listed')], ['Reputação RBL', 'Limpo', 'Listado']);
 assert.equal(dm.rblResultText({ state: 'listed', code: '127.0.0.2' }), 'Listado (127.0.0.2)');
-assert.equal(dm.rblResultText({ state: 'blocked', code: '127.255.255.254' }), 'A lista recusou a consulta');
+assert.equal(dm.rblResultText({ state: 'blocked', code: '127.255.255.254' }), 'Consulta recusada pela lista ou pelo servidor DNS (127.255.255.254)');
+assert.equal(dm.rblResultText({ state: 'blocked', code: 'REFUSED' }), 'Consulta recusada pela lista ou pelo servidor DNS (REFUSED)');
+assert.equal(dm.rblResultText({ state: 'listed', code: '127.0.0.2', codes: ['127.0.0.2', '127.0.0.4'] }), 'Listado (127.0.0.2, 127.0.0.4)', 'every code of the answer is shown');
+assert.equal(dm.rblResultText({ state: 'unknown', code: '127.0.0.7', codes: ['127.0.0.7'] }), 'Código não reconhecido (127.0.0.7): não conta como listagem nem como limpo');
+assert.equal(dm.rblResultText({ state: 'invalid', code: '203.0.113.1', codes: ['203.0.113.1'] }), 'Resposta inválida da lista (203.0.113.1)');
+// the partial status: a warning with words and a glyph, never green, never "limpo"
+assert.deepEqual([dm.rblMarker(rbl('partial')).mark, dm.rblMarker(rbl('partial')).text, dm.rblMarker(rbl('partial')).tone, dm.RBL_LABELS.partial], ['⚠', 'parcial', 'warning', 'Verificação parcial']);
+assert.match(dm.rblMarker(rbl('partial')).title, /não foi completa/); assert.match(dm.rblMarker(rbl('listed', { listed: 1, complete: false })).title, /não foi completa/); assert.doesNotMatch(dm.rblMarker(rbl('listed', { listed: 1, complete: true })).title, /não foi completa/);
+assert.deepEqual(dm.rblPartialReasons({ reasons: ['ZONE_BLOCKED', 'NOT_A_REASON'], hosts_skipped: 1, ips_skipped: 3 }), ['alguma lista recusou a consulta', '1 servidor de e-mail ficou sem verificação (há um limite por domínio)', '3 endereços ficaram sem verificação (há um limite por domínio)'], 'only known reasons are shown, never raw codes');
+assert.deepEqual(dm.rblPartialReasons(null), []);
 assert.equal(dm.rblResultText({ state: 'error', code: 'ETIMEOUT' }), 'sem resposta (tempo esgotado)'); assert.equal(dm.rblResultText({ state: 'error', code: 'WEIRD' }), 'Falha na consulta (WEIRD)');
 assert.deepEqual([{ batch_size: 5, interval_hours: 6, domains_per_day: 50 }, { batch_size: 5, interval_hours: 6, domains_per_day: 10 }, { batch_size: 100, interval_hours: 1, domains_per_day: 5000 }, { batch_size: 3, interval_hours: 24, domains_per_day: 30 }, { batch_size: '', interval_hours: 6, domains_per_day: 50 }].map(dm.rblDailyCapacity), [20, 10, 2400, 3, 0],
   'the rounds of the day times the batch, never past the daily ceiling');
