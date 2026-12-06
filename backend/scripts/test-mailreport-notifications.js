@@ -187,14 +187,15 @@ async function run() {
   assert.ok(mails[1].html.includes('fine.example.com') && mails[1].html.includes('Sem problemas') && mails[1].html.includes('rep.example.com'), 'the daily e-mail lists every domain with its reputation in front');
   assert.ok(mails[1].html.indexOf('rep.example.com') < mails[1].html.indexOf('fine.example.com'));
   assert.match(mails[1].subject, /1 domínio\(s\) com alerta de reputação/);
-  // Custom period: 7, 15 or 30 days, same general report, titled with the period; anything else is refused.
+  // Custom period: 7, 15 or 30 days of the failures-and-blocked report, titled with the period; anything else is refused.
   mails.length = 0;
   const custom = await service.sendNow(ADMIN, 'custom', { days: 15 });
   assert.deepEqual([custom.kind, custom.days], ['custom', 15]);
   assert.equal(Math.round((new Date(custom.period.until) - new Date(custom.period.since)) / 86400000), 15);
-  assert.match(mails[0].subject, /^\[Envio manual\] Relatório do Mailreport \(15 dias\)/);
-  assert.equal(mails[0].attachments[0].filename, 'relatorio-mailreport-15-dias.txt');
-  assert.ok(mails[0].html.includes('Relatório do Mailreport (últimos 15 dias)'));
+  assert.match(mails[0].subject, /^\[Envio manual\] Mailreport \(15 dias\): \d+ erro\(s\) de envio · \d+ bloqueio\(s\) a revisar/, 'the custom period sends the failures-and-blocked report');
+  assert.deepEqual(mails[0].attachments, [], 'no general-report attachment');
+  assert.ok(mails[0].html.includes('Resumo do Mailreport (últimos 15 dias)') && mails[0].html.includes('Remetente → Destinatário') && !mails[0].html.includes('Enviados com sucesso'), 'same layout as the daily report, titled with the period');
+  assert.ok(mails[0].text.startsWith('RESUMO DO MAILREPORT (ÚLTIMOS 15 DIAS)'));
   for (const d of [7, 30]) assert.equal((await service.sendNow(ADMIN, 'custom', { days: d })).days, d);
   for (const bad of [undefined, 0, 1, 14, 31, 90, '7; DROP', null]) await assert.rejects(service.sendNow(ADMIN, 'custom', { days: bad }), (e) => e.code === 'MAILREPORT_PERIOD_INVALID', String(bad));
   await assert.rejects(service.sendNow(ADMIN, 'custom'), (e) => e.code === 'MAILREPORT_PERIOD_INVALID');

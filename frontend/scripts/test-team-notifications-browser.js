@@ -96,6 +96,7 @@ try {
   assert.deepEqual(await period.locator('option').allInnerTexts(), ['7 dias', '15 dias', '30 dias']);
   await period.selectOption('30');
   await dialog.getByText('dos últimos 30 dias').waitFor();
+  await dialog.getByText('Mesmo resumo de falhas de envio e bloqueados do diário').waitFor();
   calls.length = 0;
   await sendBtn.click(); await dialog.getByRole('status').filter({ hasText: 'Enviado para' }).waitFor();
   assert.deepEqual(calls.filter((c) => c.path.endsWith('/send')).map((c) => c.body), [{ kind: 'custom', days: 30 }]);

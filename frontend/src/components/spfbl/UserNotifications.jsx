@@ -77,7 +77,7 @@ export default function UserNotifications({ userId, value, onChange }) {
             <Send className="h-4 w-4" aria-hidden="true" />{sending ? 'Enviando…' : 'Enviar'}
           </button>
         </div>
-        {kind === 'custom' && <p className="mt-2 text-xs text-slate-600">Relatório geral com os totais e o detalhe em anexo (.txt), igual ao semanal, dos últimos {days} dias.</p>}
+        {kind === 'custom' && <p className="mt-2 text-xs text-slate-600">Mesmo resumo de falhas de envio e bloqueados do diário, dos últimos {days} dias.</p>}
         {blockedReason && <p className="mt-2 text-xs text-slate-600">{blockedReason}</p>}
         {status.text && <p role={status.type === 'error' ? 'alert' : 'status'} className={`mt-2 flex items-center gap-1.5 text-sm ${status.type === 'error' ? 'text-red-700' : 'text-green-700'}`}>{status.type === 'error' ? <TriangleAlert className="h-4 w-4" aria-hidden="true" /> : <CircleCheck className="h-4 w-4" aria-hidden="true" />}{status.text}</p>}
       </div>
