@@ -1,5 +1,5 @@
 // Pure helpers of the dashboard page: the card catalogue, layout edits, and the short phrases the cards show.
-export const CARD_IDS = Object.freeze(['domains_health', 'domain_expirations', 'security_alerts', 'unlock_requests', 'spam_senders', 'login_activity', 'recent_logins', 'last_backup']);
+export const CARD_IDS = Object.freeze(['domains_health', 'domain_expirations', 'security_alerts', 'unlock_requests', 'spam_senders', 'login_activity', 'recent_logins', 'last_backup', 'server_metrics']);
 export const CARD_TITLES = Object.freeze({
   domains_health: 'Saúde dos domínios',
   domain_expirations: 'Próximos vencimentos',
@@ -8,7 +8,8 @@ export const CARD_TITLES = Object.freeze({
   spam_senders: 'Remetentes mais bloqueados',
   login_activity: 'Logins e bloqueios',
   recent_logins: 'Últimos logins',
-  last_backup: 'Último backup'
+  last_backup: 'Último backup',
+  server_metrics: 'Servidor'
 });
 export const CARD_NEEDS = Object.freeze({ domains_health: 'Domain Manager', domain_expirations: 'Domain Manager', unlock_requests: 'SPFBL', spam_senders: 'SPFBL' });
 export const DEFAULT_LAYOUT = Object.freeze({ order: CARD_IDS, hidden: [] });
@@ -93,3 +94,16 @@ export const mailSegments = (counts = {}, total = 0) => {
 
 // Colour of the days left to an expiry: red below 15 days (expired included), orange up to 30, green beyond.
 export const expiryTone = (days) => (days < 15 ? 'danger' : days <= 30 ? 'warning' : 'ok');
+
+// Server card: percent used (0-100, one decimal) and the colour it deserves; unknown totals give null, never NaN.
+export const usagePercent = (used, total) => (Number.isFinite(used) && Number.isFinite(total) && total > 0 ? Math.min(100, Math.max(0, Math.round((used / total) * 1000) / 10)) : null);
+export const usageTone = (percent) => (percent === null ? 'muted' : percent >= 90 ? 'danger' : percent >= 75 ? 'warning' : 'ok');
+export const formatPercent = (value) => (value === null || value === undefined || !Number.isFinite(Number(value)) ? '—' : `${String(Number(value).toFixed(Number(value) % 1 === 0 ? 0 : 1)).replace('.', ',')}%`);
+export const formatUptime = (seconds) => {
+  if (!Number.isFinite(seconds) || seconds < 0) return '';
+  const days = Math.floor(seconds / 86400);
+  const hours = Math.floor((seconds % 86400) / 3600);
+  if (days > 0) return `${days} ${days === 1 ? 'dia' : 'dias'} ${hours} h`;
+  const minutes = Math.floor((seconds % 3600) / 60);
+  return hours > 0 ? `${hours} h ${minutes} min` : `${minutes} min`;
+};

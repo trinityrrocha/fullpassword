@@ -115,7 +115,7 @@ export default function Dashboard() {
                   </button>
                   <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-indigo-50 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300"><Icon className="h-4 w-4" aria-hidden="true" /></span>
                   <h2 className="min-w-0 flex-1 truncate text-sm font-semibold text-slate-900 dark:text-slate-100" title={hint || undefined}>{CARD_TITLES[id]}</h2>
-                  <Link to={CARD_LINKS[id]} aria-label={`Abrir ${CARD_TITLES[id]}`} title="Abrir" className="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-600"><ArrowUpRight className="h-4 w-4" aria-hidden="true" /></Link>
+                  {CARD_LINKS[id] && <Link to={CARD_LINKS[id]} aria-label={`Abrir ${CARD_TITLES[id]}`} title="Abrir" className="rounded p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-600"><ArrowUpRight className="h-4 w-4" aria-hidden="true" /></Link>}
                 </div>
                 <div className="flex flex-1 flex-col p-3">
                   {hint && <p className="mb-2 text-xs text-slate-500">{hint}</p>}

@@ -32,7 +32,7 @@ const vite = await createServer({ root, server: { host: '127.0.0.1', port: 0 }, 
   }
 }] });
 
-const IDS = ['domains_health', 'domain_expirations', 'security_alerts', 'unlock_requests', 'spam_senders', 'login_activity', 'recent_logins', 'last_backup'];
+const IDS = ['domains_health', 'domain_expirations', 'security_alerts', 'unlock_requests', 'spam_senders', 'login_activity', 'recent_logins', 'last_backup', 'server_metrics'];
 const iso = (hoursAgo) => new Date(Date.now() - hoursAgo * 3600 * 1000).toISOString();
 const cards = () => ({
   domains_health: { available: true, data: { total: 10, expired: 1, expiring: 2, waiting: 0, ssl_problem: 1, healthy: 6, mail: { spf: { ok: 8, warning: 1, fail: 1 }, dkim: { ok: 6, not_found: 3, warning: 1 }, dmarc: { ok: 7, absent: 2 } } } },
@@ -42,7 +42,8 @@ const cards = () => ({
   spam_senders: { available: true, data: { window_days: 30, items: [{ sender_domain: 'spam.example', blocked: 40, targets: 3, first_at: iso(24 * 12), last_at: iso(1) }, { sender_domain: 'other.example', blocked: 10, targets: 1, first_at: iso(48), last_at: iso(2) }] } },
   login_activity: { available: true, data: { window_hours: 24, failed: 7, failed_ips: 3, success: 12, auto_blocks: 1, active_blocks: 2 } },
   recent_logins: { available: true, data: { items: [{ user_email: 'ana@empresa.com.br', ip_address: '198.51.100.4', created_at: iso(1) }, { user_email: 'bruno@empresa.com.br', ip_address: '198.51.100.9', created_at: iso(30) }] } },
-  last_backup: { available: true, data: { last_success: { provider: 'google_drive', status: 'success', trigger: 'scheduled', size_bytes: 5 * 1024 * 1024, at: iso(5) }, last_run: { provider: 'ftp', status: 'failed', trigger: 'scheduled', size_bytes: null, at: iso(1) } } }
+  last_backup: { available: true, data: { last_success: { provider: 'google_drive', status: 'success', trigger: 'scheduled', size_bytes: 5 * 1024 * 1024, at: iso(5) }, last_run: { provider: 'ftp', status: 'failed', trigger: 'scheduled', size_bytes: null, at: iso(1) } } },
+  server_metrics: { available: true, data: { os: { id: 'debian', name: 'Debian GNU/Linux', version: '13', pretty: 'Debian GNU/Linux 13 (trixie)', source: 'host' }, kernel: '6.12.48+deb13-amd64', arch: 'x64', uptime_seconds: 90000, cpu: { overall: 42.5, cores: [10, 95, 30, 35], count: 4, load: [0.5, 0.4, 0.3] }, memory: { total: 8 * 1024 ** 3, available: 3 * 1024 ** 3, used: 5 * 1024 ** 3 }, swap: { total: 2 * 1024 ** 3, free: 1.5 * 1024 ** 3, used: 0.5 * 1024 ** 3 }, disk: { path: '/', total: 100 * 1024 ** 3, free: 8 * 1024 ** 3, used: 92 * 1024 ** 3 } } }
 });
 const state = { calls: [], layout: { order: IDS, hidden: [] }, cards: cards(), fail: false, saveFails: false };
 
@@ -104,6 +105,11 @@ try {
   assert.match(await text('login_activity'), /Falhas de login \(24 h\)/); assert.match(await text('login_activity'), /Bloqueios ativos/);
   assert.match(await text('recent_logins'), /ana@empresa\.com\.br[\s\S]*198\.51\.100\.4[\s\S]*há 1 h/);
   assert.match(await text('last_backup'), /há 5 h/); assert.match(await text('last_backup'), /Google Drive/); assert.match(await text('last_backup'), /5,0 MB/); assert.match(await text('last_backup'), /A última tentativa \(FTP, há 1 h\) falhou/);
+  assert.match(await text('server_metrics'), /Debian GNU\/Linux 13 \(trixie\)/); assert.match(await text('server_metrics'), /6\.12\.48\+deb13-amd64/);
+  assert.match(await text('server_metrics'), /Disco[\s\S]*92,0 GB usados · 8,0 GB livres · 100,0 GB no total/); assert.match(await text('server_metrics'), /5,0 GB usados · 3,0 GB livres/);
+  assert.match(await text('server_metrics'), /Swap[\s\S]*512,0 MB usados/); assert.match(await text('server_metrics'), /CPU \(4 núcleos\)[\s\S]*42,5%/);
+  assert.equal(await page.locator('[data-dashboard-card="server_metrics"] [data-core]').count(), 4, 'one line per core');
+  assert.equal(await page.locator('[data-dashboard-card="server_metrics"] a').count(), 0, 'the server card has no link target');
   assert.equal(await page.locator('h1 + p').count(), 0, 'no description under the title: it is the tooltip');
 
   // Phone width: one column, no horizontal scroll. Wide: three columns.
@@ -125,7 +131,7 @@ try {
   const handle = page.getByRole('button', { name: /^Mover Alertas de segurança/ });
   await handle.focus(); await page.keyboard.press('ArrowLeft'); await page.keyboard.press('ArrowLeft');
   assert.deepEqual((await order()).slice(0, 3), ['last_backup', 'security_alerts', 'domains_health']);
-  assert.match(await page.getByRole('status').filter({ hasText: 'movido para a posição' }).innerText(), /Alertas de segurança movido para a posição 2 de 8/);
+  assert.match(await page.getByRole('status').filter({ hasText: 'movido para a posição' }).innerText(), /Alertas de segurança movido para a posição 2 de 9/);
   assert.equal(await handle.evaluate((node) => node === document.activeElement), true, 'focus stays on the handle');
   await page.waitForTimeout(900);
   assert.deepEqual(state.calls.filter((c) => c.method === 'PUT').at(-1).body.order.slice(0, 3), ['last_backup', 'security_alerts', 'domains_health']);
@@ -141,10 +147,10 @@ try {
   await dialog.waitFor({ state: 'detached' });
   const saved = state.calls.filter((c) => c.method === 'PUT').at(-1).body;
   assert.deepEqual(saved.hidden.sort(), ['last_backup', 'spam_senders']);
-  assert.equal(await cardEls.count(), 6);
+  assert.equal(await cardEls.count(), 7);
   assert.equal(await page.locator('[data-dashboard-card="spam_senders"]').count(), 0, 'a hidden card is not drawn');
   await page.reload(); await cardEls.first().waitFor();
-  assert.equal(await cardEls.count(), 6, 'the saved layout survives a reload');
+  assert.equal(await cardEls.count(), 7, 'the saved layout survives a reload');
   await page.getByRole('button', { name: 'Configurar dashboard' }).click();
   await dialog.getByRole('button', { name: 'Restaurar padrão' }).click();
   await dialog.getByRole('button', { name: 'Salvar' }).click();
