@@ -163,11 +163,14 @@ export const shortAddress = (email) => { const at = String(email || '').indexOf(
 // "5 minutos", "1 hora", "3 horas": the collection interval is stored in minutes.
 export const formatInterval = (minutes) => (minutes < 60 ? `${minutes} minutos` : minutes === 60 ? '1 hora' : `${minutes / 60} horas`);
 
-// What the "Enviar agora" select offers in the user dialog (the server's kinds: digest and weekly).
+// What the "Enviar agora" select offers in the user dialog (the server's kinds: digest, weekly and custom).
 export const NOTIFICATION_KINDS = Object.freeze([
   { value: 'digest', label: 'Falhas de envio e bloqueados (últimas 24 h)' },
-  { value: 'weekly', label: 'Relatório geral semanal (últimos 7 dias)' }
+  { value: 'weekly', label: 'Relatório geral semanal (últimos 7 dias)' },
+  { value: 'custom', label: 'Período personalizado' }
 ]);
+// The periods offered once "Período personalizado" is chosen (the server accepts exactly these).
+export const CUSTOM_PERIOD_DAYS = Object.freeze([7, 15, 30]);
 
 export const MAX_NOTIFICATION_TIMES = 8;
 export const WEEKDAYS = Object.freeze(['Domingo', 'Segunda-feira', 'Terça-feira', 'Quarta-feira', 'Quinta-feira', 'Sexta-feira', 'Sábado']);

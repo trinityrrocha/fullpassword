@@ -60,4 +60,4 @@ export const getNotificationSettings = async () => (await api.get('/spfbl/notifi
 export const saveNotificationSettings = async (payload) => (await api.put('/spfbl/notifications/settings', payload)).data.settings;
 export const getUserNotifications = async (userId) => (await api.get(`/spfbl/notifications/users/${encodeURIComponent(userId)}`)).data.notifications;
 export const saveUserNotifications = async (userId, payload) => (await api.put(`/spfbl/notifications/users/${encodeURIComponent(userId)}`, payload)).data.notifications;
-export const sendUserNotification = async (userId, kind) => (await api.post(`/spfbl/notifications/users/${encodeURIComponent(userId)}/send`, { kind })).data;
+export const sendUserNotification = async (userId, kind, days) => (await api.post(`/spfbl/notifications/users/${encodeURIComponent(userId)}/send`, kind === 'custom' ? { kind, days } : { kind })).data;

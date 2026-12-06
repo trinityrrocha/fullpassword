@@ -113,15 +113,19 @@ async function run() {
   assert.equal(digest.failures.deferred, 188);
   assert.equal(digest.failures.groups, 2, 'one line per sender and recipient, case-insensitive: 189 rows become 2 lines');
   assert.deepEqual(digest.failures.items.map((i) => i.count), [187, 2], 'the noisiest pair first, with its count');
-  assert.equal(digest.failures.items[0].cause, 'Servidor de destino não respondeu', 'a deferral without a known cause is the destination not answering');
-  assert.match(digest.failures.items[1].cause, /Email errado ou não existe/);
-  assert.match(digest.failures.items[1].cause, /Adiado/);
+  assert.equal(digest.failures.items[0].cause, 'Servidor do destinatário indisponível ou offline', 'a deferral without a known cause is the destination not answering');
+  assert.equal(digest.failures.items[0].side, 'recipient');
+  assert.match(digest.failures.items[1].cause, /Endereço do destinatário não existe/);
+  assert.match(digest.failures.items[1].cause, /Destinatário pediu para tentar de novo/, 'a greylist deferral and a wrong address on the same pair');
+  assert.deepEqual(digest.failures.sides, { recipient: 189, review: 0 }, 'every error here is on the recipient side');
   assert.deepEqual(digest.blocked.items.map((i) => [i.sender, i.category]).sort(), [['ana@gmail.com', 'segurança'], ['loja@empresa.com.br', 'banimento'], ['z@inex.com.br', 'inexistência']], 'junk TLD, old and foreign-domain rows are left out');
   const built = buildDigest({ data: digest });
   assert.match(built.subject, /189 erro\(s\) de envio · 3 bloqueio\(s\) a revisar/);
-  assert.ok(built.html.includes('Servidor de destino não respondeu') && built.html.includes('<strong>187</strong>'), 'the report shows the cause and the count per pair');
+  assert.ok(built.html.includes('Servidor do destinatário indisponível ou offline') && built.html.includes('<strong>187</strong>'), 'the report shows the cause and the count per pair');
   assert.equal((built.html.match(/powerapps\.com/gi) || []).length, 1, 'the 187 identical rows appear once');
-  assert.match(built.text, /filial\.ribas@a\.example\.com -> microsoft@powerapps\.com \| Servidor de destino não respondeu \| 187 erro\(s\)/i);
+  assert.match(built.text, /filial\.ribas@a\.example\.com -> microsoft@powerapps\.com \| Servidor do destinatário indisponível ou offline \| 187 erro\(s\)/i);
+  assert.ok(built.html.includes('Com o seu servidor de envio está tudo certo') && built.html.includes('não é falha') === false || built.html.includes('Nenhum dos 189 erros do período indica problema no seu servidor'), 'tells the reader the server is fine when every error is on the recipient side');
+  assert.match(built.text, /Nenhum dos 189 erros do período indica problema no seu servidor/);
   assert.ok(built.html.includes('💀') && built.html.includes('🚫') && built.html.includes('⚠️'), 'icons of the Mail Report categories');
   assert.ok(!built.html.includes('superaxe') && !built.html.includes('bob@hotmail.com'), 'nothing outside the rule or the scope');
   assert.match(built.text, /ana@gmail\.com/);
@@ -140,7 +144,9 @@ async function run() {
   assert.equal(weekly.attachments[0].filename, 'relatorio-mailreport.txt');
   assert.match(weekly.attachments[0].content, /E-mails enviados com sucesso: 2/);
   assert.match(weekly.attachments[0].content, /Segurança \(vírus e conteúdo perigoso\): 2/);
-  assert.match(weekly.attachments[0].content, /Enviados com falha|enviados com falha: 2/i, 'the failure at 90 h counts in the week');
+  assert.match(weekly.attachments[0].content, /E-mails não entregues \(enviados com falha\): \d+/, 'the failures at 90 h count in the week');
+  assert.match(weekly.attachments[0].content, /Do lado do destinatário \(não é falha do seu servidor\):[\s\S]*Servidor do destinatário indisponível ou offline - O servidor de e-mail de quem recebe não respondeu\./, 'each cause is explained in plain words');
+  assert.ok(weekly.html.includes('Por que alguns e-mails não foram entregues') && weekly.html.includes('Não entregues'));
   assert.ok(weekly.html.includes('💀') && weekly.html.includes('🚫') && weekly.html.includes('✅'));
   assert.equal((await service.runDue()).digest, null, 'the same slot is never sent twice');
   clock += 9 * 3600 * 1000; // 17:05
@@ -181,8 +187,27 @@ async function run() {
   assert.ok(mails[1].html.includes('fine.example.com') && mails[1].html.includes('Sem problemas') && mails[1].html.includes('rep.example.com'), 'the daily e-mail lists every domain with its reputation in front');
   assert.ok(mails[1].html.indexOf('rep.example.com') < mails[1].html.indexOf('fine.example.com'));
   assert.match(mails[1].subject, /1 domínio\(s\) com alerta de reputação/);
+  // Custom period: 7, 15 or 30 days, same general report, titled with the period; anything else is refused.
+  mails.length = 0;
+  const custom = await service.sendNow(ADMIN, 'custom', { days: 15 });
+  assert.deepEqual([custom.kind, custom.days], ['custom', 15]);
+  assert.equal(Math.round((new Date(custom.period.until) - new Date(custom.period.since)) / 86400000), 15);
+  assert.match(mails[0].subject, /^\[Envio manual\] Relatório do Mailreport \(15 dias\)/);
+  assert.equal(mails[0].attachments[0].filename, 'relatorio-mailreport-15-dias.txt');
+  assert.ok(mails[0].html.includes('Relatório do Mailreport (últimos 15 dias)'));
+  for (const d of [7, 30]) assert.equal((await service.sendNow(ADMIN, 'custom', { days: d })).days, d);
+  for (const bad of [undefined, 0, 1, 14, 31, 90, '7; DROP', null]) await assert.rejects(service.sendNow(ADMIN, 'custom', { days: bad }), (e) => e.code === 'MAILREPORT_PERIOD_INVALID', String(bad));
+  await assert.rejects(service.sendNow(ADMIN, 'custom'), (e) => e.code === 'MAILREPORT_PERIOD_INVALID');
   await assert.rejects(service.sendNow(ADMIN, 'daily'), (e) => e.code === 'MAILREPORT_KIND_INVALID');
   await assert.rejects(service.sendNow(GONE, 'digest'), (e) => e.code === 'MAILREPORT_USER_INACTIVE');
+
+  // Mixed errors: most on the recipient side, a few worth a look. The e-mail must not claim the server is fine.
+  const mixed = buildWeekly({ data: { period: { since: at(168), until: new Date(clock) }, generatedAt: new Date(clock), domains: 1, totals: { blocked: 0, banimento: 0, seguranca: 0, inexistencia: 0, sent: 10, failed: 35, deferred: 30 },
+    causes: [{ key: 'unreachable', label: 'Servidor do destinatário indisponível ou offline', hint: 'h1', side: 'recipient', n: 30 }, { key: 'blocked_spam', label: 'Bloqueado pelo destinatário como spam', hint: 'h2', side: 'review', n: 5 }],
+    failureSides: { recipient: 30, review: 5 }, failureSampled: false, days: null, reputation: null } });
+  assert.ok(mixed.html.includes('A maior parte dos erros veio do lado do destinatário') && mixed.html.includes('30 de 35 erros (86%)') && mixed.html.includes('Vale conferir'));
+  assert.ok(!mixed.html.includes('está tudo certo'), 'no "all good" claim when something deserves a look');
+  assert.ok(mixed.html.includes('30 por causa do destinatário'));
 
   // --- Weekly builder on its own: zero data still renders; bars never divide by zero.
   const zero = buildWeekly({ data: { period: { since: at(168), until: new Date(clock) }, generatedAt: new Date(clock), domains: 0, totals: { blocked: 0, banimento: 0, seguranca: 0, inexistencia: 0, sent: 0, failed: 0, deferred: 0 }, causes: [], reputation: null } });

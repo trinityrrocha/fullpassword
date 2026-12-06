@@ -81,7 +81,7 @@ try {
 
   // 2. select + Enviar: both report kinds, in the order the owner asked for
   const kind = dialog.getByLabel('Tipo de relatório');
-  assert.deepEqual(await kind.locator('option').allInnerTexts(), ['Falhas de envio e bloqueados (últimas 24 h)', 'Relatório geral semanal (últimos 7 dias)']);
+  assert.deepEqual(await kind.locator('option').allInnerTexts(), ['Falhas de envio e bloqueados (últimas 24 h)', 'Relatório geral semanal (últimos 7 dias)', 'Período personalizado']);
   const sendBtn = dialog.getByRole('button', { name: 'Enviar', exact: true });
   assert.equal(await sendBtn.isEnabled(), true);
   calls.length = 0;
@@ -89,6 +89,21 @@ try {
   await kind.selectOption({ index: 1 }); await sendBtn.click();
   await dialog.getByRole('status').filter({ hasText: 'Enviado para' }).waitFor();
   assert.deepEqual(calls.filter((c) => c.path.endsWith('/send')).map((c) => c.body.kind), ['digest', 'weekly']);
+  // custom period: a second select appears with 7, 15 and 30 days; the chosen number goes to the server
+  assert.equal(await dialog.getByLabel('Período do relatório').count(), 0, 'no period select for the fixed reports');
+  await kind.selectOption('custom');
+  const period = dialog.getByLabel('Período do relatório');
+  assert.deepEqual(await period.locator('option').allInnerTexts(), ['7 dias', '15 dias', '30 dias']);
+  await period.selectOption('30');
+  await dialog.getByText('dos últimos 30 dias').waitFor();
+  calls.length = 0;
+  await sendBtn.click(); await dialog.getByRole('status').filter({ hasText: 'Enviado para' }).waitFor();
+  assert.deepEqual(calls.filter((c) => c.path.endsWith('/send')).map((c) => c.body), [{ kind: 'custom', days: 30 }]);
+  await kind.selectOption('weekly');
+  assert.equal(await dialog.getByLabel('Período do relatório').count(), 0, 'the period select goes away again');
+  calls.length = 0; await sendBtn.click(); await dialog.getByRole('status').filter({ hasText: 'Enviado para' }).waitFor();
+  assert.deepEqual(calls.filter((c) => c.path.endsWith('/send')).map((c) => c.body), [{ kind: 'weekly' }], 'no days sent for a fixed report');
+  await kind.selectOption({ index: 0 });
 
   // 3. an unsaved change blocks sending (the server sends what is SAVED)
   await mail.uncheck();
