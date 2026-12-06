@@ -54,3 +54,10 @@ export const collectHistoryNow = async (serverId) => (await api.post('/spfbl/his
 
 export const getAdminDomains = async () => (await api.get('/spfbl/dashboard/domains')).data;
 export const getAudit = async (params) => (await api.get('/spfbl/audit', { params })).data;
+
+// E-mail notifications of the Mailreport and domain reputation (Super Admin): the schedule, and per account the switches and a manual send.
+export const getNotificationSettings = async () => (await api.get('/spfbl/notifications/settings')).data.settings;
+export const saveNotificationSettings = async (payload) => (await api.put('/spfbl/notifications/settings', payload)).data.settings;
+export const getUserNotifications = async (userId) => (await api.get(`/spfbl/notifications/users/${encodeURIComponent(userId)}`)).data.notifications;
+export const saveUserNotifications = async (userId, payload) => (await api.put(`/spfbl/notifications/users/${encodeURIComponent(userId)}`, payload)).data.notifications;
+export const sendUserNotification = async (userId, kind) => (await api.post(`/spfbl/notifications/users/${encodeURIComponent(userId)}/send`, { kind })).data;

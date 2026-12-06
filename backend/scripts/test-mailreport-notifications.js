@@ -1,0 +1,156 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { PGlite } = require('@electric-sql/pglite');
+const { uuid_ossp } = require('@electric-sql/pglite/contrib/uuid_ossp');
+Object.assign(process.env, {
+  DB_HOST: 'test', DB_USER: 'test', DB_PASSWORD: 'TEST_ONLY_PASSWORD', DB_NAME: 'test',
+  JWT_SECRET: 'TEST_ONLY_JWT_'.repeat(8), ADMIN_BOOTSTRAP_TOKEN: 'TEST_BOOTSTRAP_'.repeat(6),
+  APP_ORIGIN: 'https://example.invalid', SUPER_ADMIN_EMAIL: 'admin@example.invalid', NODE_ENV: 'production', BACKEND_APP_COMMIT: 'a'.repeat(40)
+});
+const read = (relativePath) => fs.readFileSync(path.join(__dirname, '../..', relativePath), 'utf8');
+const { isPossiblyValidSender } = require('../src/services/mailreportValidSenders');
+const { createService, NotificationError } = require('../src/services/mailreportNotificationService');
+const { buildDigest, buildWeekly } = require('../src/services/mailreportReportBuilder');
+
+const id = (n) => `00000000-0000-0000-0000-${String(n).padStart(12, '0')}`;
+const ADMIN = id(1); const ALICE = id(2); const GONE = id(3); const NOACCESS = id(4);
+
+async function run() {
+  // --- The list of senders that may be real people or businesses.
+  for (const ok of ['x@gmail.com', 'X@Hotmail.com.br', 'a@mail.uol.com.br', 'bounce=a.com.br@ib82541.mail.insightsforb2b.com', 'a@stw-art.com', 'a@x.gov.br', 'a@x.io', 'a@sub.proton.me', 'a@loja.net.br']) assert.equal(isPossiblyValidSender(ok), true, ok);
+  for (const bad of ['a@abs.superaxe.cfd', 'a@prod.kervani.online', 'a@x.forum', 'a@x.xyz', 'a@x.shop', 'a@x.com.evil.top', 'semarroba', '', null, 'a@notgmail.org.zz', 'a@.com']) assert.equal(isPossiblyValidSender(bad), false, String(bad));
+  assert.equal(isPossiblyValidSender('a@com'), false, 'a bare suffix is not a domain');
+
+  const pg = new PGlite({ extensions: { uuid_ossp } });
+  await pg.exec(read('database/init.sql'));
+  await pg.exec(read('database/migrations/48_mailreport_notifications.sql')); // twice below: the migration is idempotent
+  await pg.exec(read('database/migrations/48_mailreport_notifications.sql'));
+  await pg.query(`INSERT INTO users(id,name,email,hash_senha_login,wrapped_key,crypto_salt,role,is_super_admin,is_active) VALUES
+    ($1,'Admin','admin@example.invalid','H','W','S','admin',true,true), ($2,'Alice','alice@example.invalid','H','W','S','user',false,true),
+    ($3,'Gone','gone@example.invalid','H','W','S','user',false,false), ($4,'Sem','sem@example.invalid','H','W','S','user',false,true)`, [ADMIN, ALICE, GONE, NOACCESS]);
+  await pg.query("UPDATE system_modules SET enabled = TRUE WHERE module_key IN ('spfbl', 'domain_manager')");
+  await pg.query(`INSERT INTO spfbl_domains (id, name) VALUES ('${id(11)}', 'a.example.com'), ('${id(12)}', 'b.example.com')`);
+  await pg.query(`INSERT INTO spfbl_user_access (user_id) VALUES ($1)`, [ALICE]);
+  await pg.query(`INSERT INTO spfbl_user_domains (user_id, domain_id) VALUES ($1, '${id(11)}')`, [ALICE]);
+  await pg.query("INSERT INTO spfbl_whm_servers (id, name, host, whm_user, encrypted_token) VALUES ($1, 'S', 'h.example.com', 'root', 'x')", [id(20)]);
+
+  // Monday 2026-12-07 08:05 in Brasília (UTC-3). Mail inside the last 24 hours / 7 days.
+  let clock = Date.UTC(2026, 11, 7, 11, 5, 0);
+  const at = (hoursAgo) => new Date(clock - hoursAgo * 3600 * 1000);
+  const hist = (n, domain, sender, result, hoursAgo) => pg.query(
+    `INSERT INTO spfbl_history_records (record_id, integration_hash, domain, recipient, sender, from_address, result, provider_status, provider_key, arrival_at)
+     VALUES ($1, 'h', $2, $3, $4, '', $5, 'BLOCKED', 'k', $6)`, [String(n).padStart(64, '0'), domain, `user@${domain}`, sender, result, at(hoursAgo)]);
+  await hist(1, 'a.example.com', 'ana@gmail.com', 'BLOCK', 2);          // security, valid-looking
+  await hist(2, 'a.example.com', 'robo@abs.superaxe.cfd', 'BLOCK', 3);  // security, junk TLD: not listed
+  await hist(3, 'a.example.com', 'loja@empresa.com.br', 'BANNED', 4);   // banimento, valid-looking
+  await hist(4, 'a.example.com', 'x@old.com.br', 'BANNED', 30);         // older than 24 h
+  await hist(5, 'b.example.com', 'bob@hotmail.com', 'BLOCK', 2);        // another domain: Alice must not see it
+  await hist(6, 'a.example.com', 'z@inex.com.br', 'INEXISTENT', 5);
+  const sent = (key, type, domain, message, hoursAgo, direction = 'out') => pg.query(
+    `INSERT INTO spfbl_sent_records (server_id, record_key, event_type, sent_at, action_at, sender_domain, sender, recipient, detail, direction)
+     VALUES ($1, $2, $3, $4, $4, $5, $6, 'dest@gmail.com', $7::jsonb, $8)`, [id(20), key.padStart(64, '0'), type, at(hoursAgo), domain, `ana@${domain}`, JSON.stringify({ message }), direction]);
+  await sent('1', 'success', 'a.example.com', '', 1); await sent('2', 'success', 'a.example.com', '', 2);
+  await sent('3', 'failure', 'a.example.com', '550 5.1.1 user unknown', 3);
+  await sent('4', 'defer', 'a.example.com', '451 greylisted, try again later', 3);
+  await sent('5', 'failure', 'b.example.com', '550 5.1.1 user unknown', 3);   // other domain
+  await sent('6', 'failure', 'a.example.com', '550 5.1.1 user unknown', 90);  // outside the digest, inside the week
+
+  const mails = []; let failNext = false;
+  const send = async (mail) => { if (failNext) throw new Error('smtp down'); mails.push(mail); };
+  const query = (sql, params) => pg.query(sql, params);
+  const service = createService({ queryable: { query }, send, now: () => clock });
+
+  // --- Settings.
+  assert.deepEqual(await service.readSettings(), { digest_times: ['08:00'], weekly_day: 1, weekly_time: '08:00' });
+  await assert.rejects(service.saveSettings({ digest_times: [], weekly_day: 1, weekly_time: '08:00' }), (e) => e instanceof NotificationError && e.code === 'MAILREPORT_TIMES_INVALID');
+  await assert.rejects(service.saveSettings({ digest_times: ['25:00'], weekly_day: 1, weekly_time: '08:00' }), /./);
+  await assert.rejects(service.saveSettings({ digest_times: ['08:00'], weekly_day: 9, weekly_time: '08:00' }), /./);
+  await assert.rejects(service.saveSettings({ digest_times: Array.from({ length: 9 }, (_, i) => `0${i}:00`), weekly_day: 1, weekly_time: '08:00' }), /./);
+  assert.deepEqual(await service.saveSettings({ digest_times: ['17:00', '08:00', '08:00'], weekly_day: 1, weekly_time: '08:00' }), { digest_times: ['08:00', '17:00'], weekly_day: 1, weekly_time: '08:00' });
+
+  // --- Preferences: off by default, and only what the account may receive can be switched on.
+  assert.deepEqual(await service.getUserPrefs(ALICE), { user_id: ALICE, mailreport_enabled: false, reputation_enabled: false, last_digest_at: null, can_mailreport: true, can_reputation: false, active: true });
+  assert.equal((await service.getUserPrefs(NOACCESS)).can_mailreport, false);
+  await assert.rejects(service.saveUserPrefs(ALICE, { mailreport_enabled: true, reputation_enabled: true }), (e) => e.code === 'MAILREPORT_NO_ACCESS', 'no Domain Manager access, no reputation');
+  await assert.rejects(service.saveUserPrefs(NOACCESS, { mailreport_enabled: true, reputation_enabled: false }), (e) => e.code === 'MAILREPORT_NO_ACCESS');
+  await assert.rejects(service.saveUserPrefs(GONE, { mailreport_enabled: true, reputation_enabled: false }), (e) => e.code === 'MAILREPORT_USER_INACTIVE');
+  await assert.rejects(service.saveUserPrefs(ALICE, { mailreport_enabled: 'yes' }), (e) => e.code === 'MAILREPORT_PREFS_INVALID');
+  await assert.rejects(service.getUserPrefs('not-a-uuid'), (e) => e.statusCode === 404);
+  await assert.rejects(service.sendNow(ALICE, 'digest'), (e) => e.code === 'MAILREPORT_NOTHING_ENABLED', 'nothing switched on: nothing to send');
+
+  // --- Daily report content, scoped to the account's own domains.
+  const saved = await service.saveUserPrefs(ALICE, { mailreport_enabled: true, reputation_enabled: false });
+  assert.deepEqual([saved.mailreport_enabled, saved.reputation_enabled], [true, false]);
+  const aliceUser = (await pg.query('SELECT id, name, email, is_active, is_super_admin FROM users WHERE id = $1', [ALICE])).rows[0];
+  const digest = (await service.internals.buildFor(aliceUser, 'digest', { since: at(24), until: new Date(clock) }, { mailreport_enabled: true, reputation_enabled: false })).data;
+  assert.equal(digest.failures.total, 1, 'only the failure of her domain, inside the window');
+  assert.equal(digest.failures.deferred, 1);
+  assert.equal(digest.failures.items[0].cause, 'Email errado ou não existe');
+  assert.deepEqual(digest.blocked.items.map((i) => [i.sender, i.category]).sort(), [['ana@gmail.com', 'segurança'], ['loja@empresa.com.br', 'banimento'], ['z@inex.com.br', 'inexistência']], 'junk TLD, old and foreign-domain rows are left out');
+  const built = buildDigest({ data: digest });
+  assert.match(built.subject, /1 falha\(s\) de envio · 3 bloqueio\(s\) a revisar/);
+  assert.ok(built.html.includes('💀') && built.html.includes('🚫') && built.html.includes('⚠️'), 'icons of the Mail Report categories');
+  assert.ok(!built.html.includes('superaxe') && !built.html.includes('bob@hotmail.com'), 'nothing outside the rule or the scope');
+  assert.match(built.text, /ana@gmail\.com/);
+  const hostile = buildDigest({ data: { ...digest, failures: { total: 1, deferred: 0, items: [{ at: new Date(), sender: '<script>alert(1)</script>@x.com', recipient: 'a"b@x.com', cause: '<b>x</b>' }] } } });
+  assert.ok(!hostile.html.includes('<script>') && !hostile.html.includes('<b>x</b>'), 'values from mail traffic are escaped');
+
+  // --- The schedule: due slots are claimed once; the weekly report goes only on its day.
+  await service.saveSettings({ digest_times: ['08:00', '17:00'], weekly_day: 1, weekly_time: '08:00' });
+  await service.saveUserPrefs(ADMIN, { mailreport_enabled: true, reputation_enabled: true });
+  let ran = await service.runDue();
+  assert.equal(ran.digest.sent, 2, 'Admin and Alice');
+  assert.equal(ran.weekly.sent, 2);
+  const toAlice = mails.filter((m) => m.to === 'alice@example.invalid');
+  assert.equal(toAlice.length, 2, 'one daily and one weekly e-mail');
+  const weekly = toAlice.find((m) => m.attachments.length > 0);
+  assert.equal(weekly.attachments[0].filename, 'relatorio-mailreport.txt');
+  assert.match(weekly.attachments[0].content, /E-mails enviados com sucesso: 2/);
+  assert.match(weekly.attachments[0].content, /Segurança \(vírus e conteúdo perigoso\): 2/);
+  assert.match(weekly.attachments[0].content, /Enviados com falha|enviados com falha: 2/i, 'the failure at 90 h counts in the week');
+  assert.ok(weekly.html.includes('💀') && weekly.html.includes('🚫') && weekly.html.includes('✅'));
+  assert.equal((await service.runDue()).digest, null, 'the same slot is never sent twice');
+  clock += 9 * 3600 * 1000; // 17:05
+  ran = await service.runDue();
+  assert.equal(ran.digest.slot !== undefined, true);
+  assert.equal(ran.weekly, null, 'the weekly report is not repeated at 17:00');
+  const total = mails.length;
+  // Nothing new since the previous window: the scheduled daily report is skipped instead of sending an empty message.
+  assert.equal(ran.digest.sent, 0);
+  assert.equal(ran.digest.skipped, 2);
+  assert.equal(mails.length, total);
+  // Tuesday: no weekly slot.
+  clock += 24 * 3600 * 1000;
+  assert.equal((await service.runDue()).weekly, null);
+
+  // --- A failed send does not move the account's window: the next report covers it.
+  const before = (await pg.query('SELECT last_digest_at FROM user_mail_notifications WHERE user_id = $1', [ALICE])).rows[0].last_digest_at;
+  clock += 23 * 3600 * 1000; // Wednesday 16:05 (the 08:00 slot is the latest)
+  await hist(7, 'a.example.com', 'novo@yahoo.com.br', 'BLOCK', 9);
+  failNext = true; ran = await service.runDue(); failNext = false;
+  assert.ok(ran.digest.failed >= 1);
+  assert.deepEqual((await pg.query('SELECT last_digest_at FROM user_mail_notifications WHERE user_id = $1', [ALICE])).rows[0].last_digest_at, before === null ? null : before, 'window not advanced');
+
+  // --- Manual send: even an empty report goes out (to show it works), and the reputation section is the Domain Manager's.
+  await pg.query("INSERT INTO dm_domains (id, name) VALUES ($1, 'rep.example.com'), ($2, 'fine.example.com')", [id(31), id(32)]);
+  await pg.query("INSERT INTO dm_rbl_checks (domain_id, checked_at, status, listed_count) VALUES ($1, now(), 'listed', 2), ($2, now(), 'clean', 0)", [id(31), id(32)]);
+  await pg.query("INSERT INTO dm_mail_checks (domain_id, checked_at, spf_status, dmarc_status, dkim_status) VALUES ($1, now(), 'fail', 'absent', 'not_found'), ($2, now(), 'ok', 'ok', 'ok')", [id(31), id(32)]);
+  mails.length = 0;
+  const manual = await service.sendNow(ADMIN, 'weekly');
+  assert.equal(manual.kind, 'weekly');
+  assert.match(manual.to_masked, /^a\*\*\*@example\.invalid$/, 'the address is masked in the answer');
+  assert.match(mails[0].subject, /^\[Envio manual\]/);
+  assert.match(mails[0].attachments[0].content, /rep\.example\.com: Em lista de bloqueio \(2 listas\) · SPF com falha · DMARC ausente/);
+  assert.ok(!mails[0].attachments[0].content.includes('fine.example.com'), 'healthy domains are not listed');
+  await service.sendNow(ADMIN, 'digest');
+  assert.equal(mails.length, 2);
+  await assert.rejects(service.sendNow(ADMIN, 'daily'), (e) => e.code === 'MAILREPORT_KIND_INVALID');
+  await assert.rejects(service.sendNow(GONE, 'digest'), (e) => e.code === 'MAILREPORT_USER_INACTIVE');
+
+  // --- Weekly builder on its own: zero data still renders; bars never divide by zero.
+  const zero = buildWeekly({ data: { period: { since: at(168), until: new Date(clock) }, generatedAt: new Date(clock), domains: 0, totals: { blocked: 0, banimento: 0, seguranca: 0, inexistencia: 0, sent: 0, failed: 0, deferred: 0 }, causes: [], reputation: null } });
+  assert.ok(zero.html.includes('Relatório semanal') && !zero.html.includes('NaN') && !zero.text.includes('NaN'));
+  console.log('test-mailreport-notifications: ok');
+}
+run().catch((error) => { console.error(error); process.exit(1); });

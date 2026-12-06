@@ -6,6 +6,7 @@ const { requireModuleEnabled } = require('../services/modulesService');
 const { guard, guardFixed } = require('../services/reauthService');
 const { spfblTestLimiter, spfblActionLimiter } = require('../middleware/writeRateLimiters');
 const controller = require('../controllers/spfblController');
+const notifications = require('../controllers/mailreportNotificationController');
 
 const uuidParam = (name) => (req, res, next) => require('../middleware/uuidParam').requireUuidParam(req, res, next, req.params[name]);
 const asyncRoute = (handler) => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
@@ -42,6 +43,13 @@ router.get('/history-settings', requireSuperAdmin, asyncRoute(controller.getHist
 router.put('/history-settings', requireSuperAdmin, guardFixed('spfbl_settings'), asyncRoute(controller.saveHistorySettings));
 router.post('/history/collect', requireSuperAdmin, spfblTestLimiter, asyncRoute(controller.collectNow));
 router.get('/audit', requireSuperAdmin, asyncRoute(controller.auditList));
+
+// E-mail notifications of the Mailreport and domain reputation: schedule (global) and, per account, the switches and a manual send.
+router.get('/notifications/settings', requireSuperAdmin, notifications.getSettings);
+router.put('/notifications/settings', requireSuperAdmin, notifications.saveSettings);
+router.get('/notifications/users/:id', requireSuperAdmin, uuidParam('id'), notifications.getUser);
+router.put('/notifications/users/:id', requireSuperAdmin, uuidParam('id'), notifications.saveUser);
+router.post('/notifications/users/:id/send', requireSuperAdmin, uuidParam('id'), spfblActionLimiter, notifications.sendUser);
 
 router.get('/whm-servers', requireSuperAdmin, asyncRoute(controller.listWhmServers));
 router.post('/whm-servers/validate/whm', requireSuperAdmin, spfblTestLimiter, asyncRoute(controller.validateWhm));

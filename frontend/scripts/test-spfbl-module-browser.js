@@ -53,6 +53,7 @@ const SECRETS = ['MATRIX_PASSWORD_SENTINEL_x1', 'WHMTOKENSENTINEL0123456789ABCDE
 const uid = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const newState = () => ({
   history: { retention_days: 30, interval_minutes: 60, window_start: '00:00', window_end: '23:59', sent_interval_minutes: 30, sent_window_start: '00:00', sent_window_end: '23:59', retention_options: [30, 60, 90], interval_options: [5, 10, 15, 30, 60, 120, 180], timezone: 'America/Sao_Paulo', servers: [{ id: uid(1), name: 'Servidor Principal', matrix: true, last_run_at: '2026-11-24T09:00:00Z' }], stored: { rows: 4321, oldest_at: '2026-10-25T10:00:00Z', newest_at: '2026-11-24T10:00:00Z' }, running: false },
+  notif: { digest_times: ['08:00'], weekly_day: 1, weekly_time: '08:00' },
   enabled: false, role: 'super_admin', failToggle: false, calls: [], whmCooldown: false,
   servers: [{ id: uid(1), name: 'Servidor Principal', kind: 'cpanel', host: 'srv.example.com', whm_user: 'root', has_token: true, matrix_user: 'ops@example.com', has_matrix_password: true, matrix_configured: true, spam_enabled: true, spam_provider: 'spfbl', sync_at: null, sync_status: null, history_last_run_at: null, domains_total: 120, domains_active: 108, updated_at: '2026-11-21T00:00:00Z' }],
   domains: [
@@ -268,6 +269,8 @@ try {
         : requestRoute[2] === 'release' ? { status: 'unlocked', status_label: 'Desbloqueado pelo SPFBL', can_keep: false, can_release: false, can_block: true } : { status: 'reblocked', status_label: 'Bloqueado novamente pelo administrador', can_block: false }, { revision: target.revision + 1 });
       return json({ request: target, notification: body.notify ? 'skipped' : 'none' });
     }
+    if (api === '/spfbl/notifications/settings' && method === 'GET') return json({ settings: state.notif });
+    if (api === '/spfbl/notifications/settings' && method === 'PUT') { state.notif = { ...state.notif, ...body }; state.notifSaves = (state.notifSaves || 0) + 1; return json({ settings: state.notif }); }
     return json({ error: `Unexpected ${method} ${api}` }, 500);
   });
 
@@ -322,7 +325,7 @@ try {
   assert.equal(await page.getByRole('button', { name: 'Configurações do Mail Report', exact: true }).count(), 1, 'one tab, no gear in the header');
   await page.getByRole('button', { name: 'Configurações do Mail Report', exact: true }).click();
   const cards = page.getByRole('list').filter({ has: page.getByRole('button', { name: 'Configurar Servidores' }) }).getByRole('listitem');
-  assert.equal(await cards.count(), 3, 'three cards: Servidores, Retenção do histórico, Domínios');
+  assert.equal(await cards.count(), 4, 'four cards: Servidores, Retenção do histórico, Domínios, Notificações');
   assert.match(await cards.nth(2).innerText(), /109 ativos de 121/);
   await shot('settings-tab-1280');
 
@@ -331,6 +334,26 @@ try {
   assert.equal(await page.getByRole('button', { name: 'Configurar Conexão Matrix' }).count(), 0, 'the Matrix modal is gone: it lives inside each server');
   assert.equal(await page.getByRole('button', { name: 'Configurar Servidor WHM' }).count(), 0, 'one Servidores card replaces the two old ones');
   await shot('settings-tab-1280');
+
+  // ---- Notificações: daily times and weekly slot, Brasília time ----
+  assert.match(await cards.nth(3).innerText(), /Notificações/);
+  await page.getByRole('button', { name: 'Configurar Notificações' }).click();
+  const notifDialog = page.getByRole('dialog', { name: 'Notificações' });
+  await notifDialog.waitFor();
+  const sched = notifDialog.getByRole('form', { name: 'Horários das notificações' });
+  await sched.getByLabel('Horário 1').waitFor();
+  assert.equal(await sched.getByRole('button', { name: 'Remover horário 08:00' }).isDisabled(), true, 'the last time cannot be removed');
+  await sched.getByRole('button', { name: 'Adicionar horário' }).click();
+  await sched.getByLabel('Horário 2').fill('17:30');
+  await sched.getByLabel('Dia da semana').selectOption('5');
+  await sched.getByRole('button', { name: 'Salvar horários' }).click();
+  await sched.getByText('Horários salvos.').waitFor();
+  assert.deepEqual(state.notif, { digest_times: ['08:00', '17:30'], weekly_day: 5, weekly_time: '08:00' });
+  await sched.getByLabel('Horário 2').fill('');
+  assert.equal(await sched.getByRole('button', { name: 'Salvar horários' }).isDisabled(), true, 'an empty time cannot be saved');
+  await sched.getByLabel('Horário 2').fill('17:30');
+  await page.keyboard.press('Escape');
+  await notifDialog.waitFor({ state: 'detached' });
 
   // ---- Retenção do histórico: global parameters for every server ----
   await page.getByRole('button', { name: 'Configurar Retenção do histórico' }).click();

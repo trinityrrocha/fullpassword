@@ -152,6 +152,16 @@ decisões sobrevivem à exclusão do usuário (`actor_id` fica nulo).
 - **Layout e datas.** Tabelas minimalistas, uma linha por registro (texto longo é cortado com a dica completa ao passar o mouse). Datas
   curtas **dd/mm/aa** em todo o sistema (os campos de data nativos seguem o idioma do navegador).
 
+## Notificações por e-mail (Mailreport e reputação)
+
+Cada usuário pode receber, no e-mail do cadastro, dois tipos de aviso. Quem recebe é escolhido na aba **Notificações** do modal do usuário (Gestão de Equipe, só Super Admin); os horários são globais e ficam em **Configurações do Mailreport > Notificações**. Tudo em horário de Brasília.
+
+- **Resumo diário (falhas e bloqueados):** enviado nos horários agendados (de 1 a 8 por dia). Cada envio cobre o período desde o anterior (no máximo 48 h de recuperação). Reúne falhas de envio com a causa e os e-mails bloqueados cujo remetente parece válido: provedores conhecidos (gmail.com, outlook.com, yahoo.com.br, uol.com.br etc.) e endereços sob `.com.br`, `.com`, `.net`, `.org`, `.gov.br`, `.edu.br`, `.io`, `.co`, `.tech`, `.app`, `.dev`, `.info`, `.biz` e afins (lista em `mailreportValidSenders.js`). Sem ocorrências, nada é enviado. Se o usuário tem a opção **Reputação do domínio**, o mesmo e-mail traz os alertas do Domain Manager (domínio em lista de bloqueio, SPF, DKIM ou DMARC com problema).
+- **Relatório geral semanal:** um dia e horário por semana (padrão segunda, 08:00), com os 7 dias anteriores. O corpo mostra, em cartões e barras, os totais de e-mails bloqueados como **Segurança** (caveira), **Banimento** (proibido), enviados com sucesso e com falhas; o detalhe completo vai em anexo `.txt`.
+- **Enviar agora:** no modal do usuário, um seletor ("Falhas de envio e bloqueados" ou "Relatório geral semanal") e o botão **Enviar**. O envio manual usa o que está salvo (por isso fica bloqueado com alterações pendentes), sempre envia mesmo sem ocorrências, leva `[Envio manual]` no assunto e tem intervalo de 30 s por usuário e tipo.
+- **Elegibilidade:** E-mail Report exige conta ativa e acesso ao Mailreport; Reputação exige acesso ao Domain Manager. Cada usuário só vê os domínios do seu escopo.
+- **Garantias:** o horário é reservado no banco antes do envio (sem duplicidade entre reinícios ou instâncias); um envio que falha é repetido na janela seguinte. Ações auditadas: `mailreport_notification_settings_updated`, `mailreport_notification_prefs_updated`, `mailreport_notification_sent`. Tabelas: `mailreport_notification_settings`, `user_mail_notifications` (migration 48).
+
 ## Serviço de SPAM por servidor e recebidos pelo cPanel
 
 Na interface o módulo se chama **Mail Report**. No cadastro de cada servidor há o bloco **Serviço de SPAM** (migration

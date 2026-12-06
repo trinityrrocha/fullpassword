@@ -162,3 +162,19 @@ export const shortAddress = (email) => { const at = String(email || '').indexOf(
 
 // "5 minutos", "1 hora", "3 horas": the collection interval is stored in minutes.
 export const formatInterval = (minutes) => (minutes < 60 ? `${minutes} minutos` : minutes === 60 ? '1 hora' : `${minutes / 60} horas`);
+
+// What the "Enviar agora" select offers in the user dialog (the server's kinds: digest and weekly).
+export const NOTIFICATION_KINDS = Object.freeze([
+  { value: 'digest', label: 'Falhas de envio e bloqueados (últimas 24 h)' },
+  { value: 'weekly', label: 'Relatório geral semanal (últimos 7 dias)' }
+]);
+
+export const MAX_NOTIFICATION_TIMES = 8;
+export const WEEKDAYS = Object.freeze(['Domingo', 'Segunda-feira', 'Terça-feira', 'Quarta-feira', 'Quinta-feira', 'Sexta-feira', 'Sábado']);
+const TIME_PATTERN = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
+// Same rule as the server: 1 to 8 distinct HH:MM times, a weekday 0-6 and an HH:MM time for the weekly report.
+export const validNotificationSettings = (settings) => Array.isArray(settings?.digest_times) && settings.digest_times.length >= 1 && settings.digest_times.length <= MAX_NOTIFICATION_TIMES
+  && settings.digest_times.every((time) => TIME_PATTERN.test(time)) && new Set(settings.digest_times).size === settings.digest_times.length
+  && Number.isInteger(settings.weekly_day) && settings.weekly_day >= 0 && settings.weekly_day <= 6 && TIME_PATTERN.test(settings.weekly_time);
+
+export const EMPTY_NOTIFICATIONS = Object.freeze({ loaded: false, mailreport: false, reputation: false, canMailreport: false, canReputation: false, active: true, saved: { mailreport: false, reputation: false }, dirty: false, error: '' });

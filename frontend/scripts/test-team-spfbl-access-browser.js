@@ -63,6 +63,7 @@ try {
     }
     if (url.pathname === '/api/users' && req.method() === 'POST') return json({ id: uid(9), name: body.name }, 201);
     if (url.pathname.startsWith('/api/users/') && req.method() === 'PUT') return json({ ok: true });
+    if (url.pathname.startsWith('/api/spfbl/notifications/users/')) return json({ notifications: { mailreport_enabled: false, reputation_enabled: false, can_mailreport: true, can_reputation: true, active: true } });
     throw new Error(`Unexpected fixture endpoint ${req.method()} ${url.pathname}`);
   });
   const open = async (as = '') => { await page.goto(`${origin}/__team${as}`); await page.getByText('Ana Souza').first().waitFor(); };

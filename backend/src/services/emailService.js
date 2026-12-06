@@ -43,7 +43,7 @@ const createTransportOptions = (settings) => {
   return options;
 };
 
-const sendEmail = async ({ to, subject, text, html }, { allowDisabled = false, queryable } = {}) => {
+const sendEmail = async ({ to, subject, text, html, attachments }, { allowDisabled = false, queryable } = {}) => {
   if (!isValidEmail(to)) throw new SmtpSettingsError('O destinatário do e-mail é inválido.');
   const settings = await getSmtpDeliverySettings({ allowDisabled, queryable });
   const transporter = nodemailer.createTransport(createTransportOptions(settings));
@@ -58,7 +58,8 @@ const sendEmail = async ({ to, subject, text, html }, { allowDisabled = false, q
       replyTo: settings.reply_to || undefined,
       subject,
       text,
-      html
+      html,
+      attachments: Array.isArray(attachments) && attachments.length > 0 ? attachments : undefined
     });
   } catch (error) {
     safeLogError('Falha ao entregar e-mail pelo transporte SMTP.', {

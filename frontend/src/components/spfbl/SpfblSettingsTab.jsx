@@ -1,15 +1,17 @@
 import { useState } from 'react';
-import { Database, Globe, Server, Settings as SettingsIcon } from 'lucide-react';
+import { Bell, Database, Globe, Server, Settings as SettingsIcon } from 'lucide-react';
 import FormDialog from '../FormDialog';
 import SpfblServersPanel from './SpfblServersPanel';
 import SpfblDomainsPanel from './SpfblDomainsPanel';
 import SpfblHistorySettings from './SpfblHistorySettings';
+import NotificationSchedule from './NotificationSchedule';
 import { formatInterval, serverSummary } from '../../utils/spfbl';
 
 const CARDS = [
   { key: 'servers', title: 'Servidores', icon: Server },
   { key: 'retention', title: 'Retenção do histórico', icon: Database },
-  { key: 'domains', title: 'Domínios', icon: Globe }
+  { key: 'domains', title: 'Domínios', icon: Globe },
+  { key: 'notifications', title: 'Notificações', icon: Bell }
 ];
 
 const summaryOf = (key, servers, overview, history) => {
@@ -17,6 +19,7 @@ const summaryOf = (key, servers, overview, history) => {
     const { total, withMatrix } = serverSummary(servers);
     return total === 0 ? 'Nenhum servidor' : `${total} ${total === 1 ? 'servidor' : 'servidores'} · ${withMatrix} com serviço de SPAM`;
   }
+  if (key === 'notifications') return 'Horários do resumo diário e do relatório semanal por e-mail';
   if (key === 'retention') return history ? `${history.retention_days} dias · coleta a cada ${formatInterval(history.interval_minutes)}` : 'Global, vale para todos os servidores';
   const without = overview.domains.without_server;
   return `${overview.domains.active} ativos de ${overview.domains.total}${without ? ` · ${without} sem servidor` : ''}`;
@@ -25,7 +28,8 @@ const summaryOf = (key, servers, overview, history) => {
 const DIALOGS = {
   servers: ['Servidores', 'Servidores cPanel (WHM) e o serviço de SPAM de cada um: cadastre, edite, sincronize os domínios ou remova.'],
   retention: ['Retenção do histórico', 'Parâmetros globais: valem para todos os servidores.'],
-  domains: ['Domínios', 'Catálogo de domínios do SPFBL.']
+  domains: ['Domínios', 'Catálogo de domínios do SPFBL.'],
+  notifications: ['Notificações por e-mail', 'Quando o resumo diário e o relatório semanal são enviados.']
 };
 
 // One small card per area; the gear opens that area's configuration in a dialog.
@@ -35,7 +39,7 @@ export default function SpfblSettingsTab({ overview, data }) {
   const onReload = async () => { await data.reloadAfterSync(); await data.refreshOverview(); };
   return (
     <div>
-      <ul className="grid grid-cols-1 gap-4 md:grid-cols-3">
+      <ul className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
         {CARDS.map(({ key, title, icon: Icon }) => (
           <li key={key} className="flex items-start justify-between gap-3 rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
             <div className="min-w-0">
@@ -55,6 +59,7 @@ export default function SpfblSettingsTab({ overview, data }) {
           <div className="space-y-6">
             {open === 'servers' && <SpfblServersPanel servers={data.servers} loadError={data.errors.servers} onReload={onReload} />}
             {open === 'retention' && <SpfblHistorySettings />}
+            {open === 'notifications' && <NotificationSchedule />}
             {open === 'domains' && <SpfblDomainsPanel domains={data.domains} loadError={data.errors.domains} onReload={data.loadDomains} />}
           </div>
         </FormDialog>
