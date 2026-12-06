@@ -5,8 +5,8 @@ const { isSuperAdmin } = require('../config/security');
 const MODULES = Object.freeze({
   spfbl: Object.freeze({
     key: 'spfbl',
-    name: 'SPFBL',
-    description: 'Consulta e gestão de bloqueios de e-mail do Matrix SPFBL, com domínios do cPanel/WHM e acesso por usuário.'
+    name: 'Mail Report',
+    description: 'Consulta de bloqueios de e-mail do cPanel/WHM e provedores de Antispam, gestão de domínios e acesso por usuário.'
   }),
   domain_manager: Object.freeze({
     key: 'domain_manager',

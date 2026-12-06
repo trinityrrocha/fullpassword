@@ -49,16 +49,20 @@ const table = (headers, rows) => `<table role="presentation" width="100%" cellpa
 <tr>${headers.map((h) => `<th align="left" style="padding:7px 8px;background:${COLORS.soft};border-bottom:1px solid ${COLORS.line};color:${COLORS.muted};font-weight:bold;">${escapeHtml(h)}</th>`).join('')}</tr>
 ${rows.map((row) => `<tr>${row.map((cell) => `<td valign="top" style="padding:7px 8px;border-bottom:1px solid ${COLORS.line};word-break:break-all;">${cell}</td>`).join('')}</tr>`).join('')}</table>`;
 
+// Every domain of the person, with its result in front: a problem list, "Sem problemas" or "Ainda não verificado".
+const reputationResult = (item) => (item.problems.length ? { icon: ICONS.failed, text: item.problems.join(' · ') } : item.checked === false ? { icon: ICONS.inexistencia, text: 'Ainda não verificado' } : { icon: ICONS.sent, text: 'Sem problemas' });
 const reputationHtml = (reputation) => {
   if (!reputation) return '';
-  if (reputation.items.length === 0) return section(`${ICONS.reputation} Reputação dos domínios`, emptyNote('Nenhum problema de reputação encontrado nos seus domínios.'));
-  return section(`${ICONS.reputation} Reputação dos domínios`, `${table(['Domínio', 'Situação'], reputation.items.slice(0, MAX_ROWS).map((item) => [`<strong>${escapeHtml(item.domain)}</strong>`, escapeHtml(item.problems.join(' · '))]))}${reputation.items.length > MAX_ROWS ? `<div style="font-size:12px;color:${COLORS.muted};padding-top:6px;">E mais ${reputation.items.length - MAX_ROWS} domínio(s). Veja todos no Domain Manager.</div>` : ''}`);
+  if (reputation.items.length === 0) return section(`${ICONS.reputation} Reputação dos domínios`, emptyNote('Nenhum domínio seu no Domain Manager.'));
+  const rows = reputation.items.slice(0, MAX_ROWS).map((item) => { const r = reputationResult(item); return [`<strong>${escapeHtml(item.domain)}</strong>`, `${r.icon} ${escapeHtml(r.text)}`]; });
+  return section(`${ICONS.reputation} Reputação dos domínios`, `${table(['Domínio', 'Reputação'], rows)}${reputation.items.length > MAX_ROWS ? `<div style="font-size:12px;color:${COLORS.muted};padding-top:6px;">E mais ${reputation.items.length - MAX_ROWS} domínio(s). Veja todos no Domain Manager.</div>` : ''}`);
 };
 const reputationText = (reputation) => {
   if (!reputation) return [];
-  if (reputation.items.length === 0) return ['', 'REPUTAÇÃO DOS DOMÍNIOS', 'Nenhum problema encontrado.'];
-  return ['', 'REPUTAÇÃO DOS DOMÍNIOS', ...reputation.items.map((item) => `- ${item.domain}: ${item.problems.join(' · ')}`)];
+  if (reputation.items.length === 0) return ['', 'REPUTAÇÃO DOS DOMÍNIOS', 'Nenhum domínio seu no Domain Manager.'];
+  return ['', 'REPUTAÇÃO DOS DOMÍNIOS', ...reputation.items.map((item) => `- ${item.domain}: ${reputationResult(item).text}`)];
 };
+const alertCount = (reputation) => (reputation ? (reputation.alerts ?? reputation.items.filter((i) => i.problems.length > 0).length) : 0);
 
 const periodLabel = (period) => `${stamp(period.since)} a ${stamp(period.until)} (horário de Brasília)`;
 const footerFor = (path) => `Você recebe este e-mail porque um administrador ativou as notificações da sua conta. <a href="${escapeHtml(link(path))}" style="color:#4338ca;">Abrir o FullPassword</a>.`;
@@ -67,7 +71,7 @@ const footerFor = (path) => `Você recebe este e-mail porque um administrador at
 const buildDigest = ({ data, manual = false }) => {
   const { period, failures, blocked, reputation } = data;
   const hasMailreport = data.includeMailreport !== false;
-  const nothing = hasMailreport && failures.total === 0 && blocked.total === 0 && (!reputation || reputation.items.length === 0);
+  const nothing = hasMailreport && failures.total === 0 && blocked.total === 0 && alertCount(reputation) === 0;
   const tiles = hasMailreport ? tileGrid([
     { icon: ICONS.failed, label: 'Envios com falha', value: failures.total, color: COLORS.failed, note: failures.deferred > 0 ? `${number(failures.deferred)} adiado(s)` : '' },
     { icon: ICONS.blocked, label: 'Bloqueados com remetente possivelmente válido', value: blocked.total, color: COLORS.blocked }
@@ -82,9 +86,9 @@ const buildDigest = ({ data, manual = false }) => {
   ].join('\n');
   const subjectParts = [];
   if (hasMailreport) subjectParts.push(`${number(failures.total)} falha(s) de envio`, `${number(blocked.total)} bloqueio(s) a revisar`);
-  if (reputation && reputation.items.length) subjectParts.push(`${reputation.items.length} domínio(s) com alerta de reputação`);
+  if (alertCount(reputation)) subjectParts.push(`${alertCount(reputation)} domínio(s) com alerta de reputação`);
   const subject = `${manual ? '[Envio manual] ' : ''}Mailreport: ${subjectParts.length ? subjectParts.join(' · ') : 'sem ocorrências'}`;
-  const html = shell({ title: 'Resumo do Mailreport', subtitle: periodLabel(period), body: nothing ? section('Tudo certo', emptyNote('Nenhuma ocorrência no período.')) : body, footer: footerFor('/mailreport') });
+  const html = shell({ title: 'Resumo do Mailreport', subtitle: periodLabel(period), body: nothing ? `${section('Tudo certo', emptyNote('Nenhuma ocorrência no período.'))}\n${reputationHtml(reputation)}` : body, footer: footerFor('/mailreport') });
   const text = [
     'RESUMO DO MAILREPORT', periodLabel(period), '',
     ...(hasMailreport ? [

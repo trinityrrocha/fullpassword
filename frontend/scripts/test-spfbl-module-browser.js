@@ -105,11 +105,11 @@ try {
     const json = (data, status = 200) => route.fulfill({ status, json: data });
 
     if (api === '/system/modules/menu') return json({ modules: { spfbl: state.enabled } });
-    if (api === '/system/modules' && method === 'GET') return json({ modules: [{ key: 'spfbl', name: 'SPFBL', description: 'Consulta e gestão de bloqueios de e-mail do Matrix SPFBL.', enabled: state.enabled }] });
+    if (api === '/system/modules' && method === 'GET') return json({ modules: [{ key: 'spfbl', name: 'Mail Report', description: 'Consulta de bloqueios de e-mail do cPanel/WHM e provedores de Antispam, gestão de domínios e acesso por usuário.', enabled: state.enabled }] });
     if (api === '/system/modules/spfbl' && method === 'PUT') {
       if (!reauthGate(route, body, 'modules_settings:spfbl')) return;
       if (state.failToggle) return json({ error: 'Não foi possível alterar o módulo.' }, 500);
-      state.enabled = body.enabled; return json({ module: { key: 'spfbl', name: 'SPFBL', description: 'x', enabled: state.enabled, updated_at: '' } });
+      state.enabled = body.enabled; return json({ module: { key: 'spfbl', name: 'Mail Report', description: 'x', enabled: state.enabled, updated_at: '' } });
     }
     if (api === '/spfbl/overview') return state.enabled ? json(overview()) : json({ error: 'Módulo não está ativo.', code: 'MODULE_DISABLED' }, 404);
     if (api === '/spfbl/history-settings' && method === 'GET') return json(state.history);
@@ -283,7 +283,7 @@ try {
   await open('settings');
   assert.equal(await page.locator('[data-menu-spfbl]').count(), 0, 'module off: no icon in the menu');
   await page.getByRole('button', { name: /Módulos/ }).click();
-  const toggle = page.getByRole('switch', { name: 'SPFBL' });
+  const toggle = page.getByRole('switch', { name: 'Mail Report' });
   await toggle.waitFor();
   assert.equal(await toggle.getAttribute('aria-checked'), 'false');
   assert.match(await toggle.getAttribute('aria-describedby'), /description/);
@@ -294,7 +294,7 @@ try {
   assert.equal(await page.locator('[data-menu-spfbl]').count(), 0);
   state.failToggle = false; state.calls.length = 0;
   await toggle.press('Space');
-  await page.getByRole('status').filter({ hasText: 'SPFBL ativado' }).waitFor();
+  await page.getByRole('status').filter({ hasText: 'Mail Report ativado' }).waitFor();
   assert.equal(await toggle.getAttribute('aria-checked'), 'true');
   const reauth = await reauthSeen();
   assert.deepEqual(reauth.at(-1), { purpose: 'modules_settings:spfbl', action: { enabled: true } }, 'the grant is requested for exactly this action and module');
@@ -308,7 +308,7 @@ try {
   assert.equal(await toggle.getAttribute('aria-checked'), 'true', 'cancelling the reauthentication changes nothing');
   await page.evaluate(() => { window.__refuseReauth = false; });
   await toggle.press('Space');
-  await page.getByRole('status').filter({ hasText: 'SPFBL desativado' }).waitFor();
+  await page.getByRole('status').filter({ hasText: 'Mail Report desativado' }).waitFor();
   await page.waitForFunction(() => !document.querySelector('[data-menu-spfbl]'));
 
   // ================= 2. Module off: the page explains instead of failing silently =================
