@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Bug } from 'lucide-react';
+import { MailSearch } from 'lucide-react';
 import PageTitle from '../components/PageTitle';
 import SpfblSettingsTab from '../components/spfbl/SpfblSettingsTab';
 import SpfblAccessPanel from '../components/spfbl/SpfblAccessPanel';
@@ -79,7 +79,7 @@ export default function Spfbl() {
     <div className="mx-auto max-w-7xl space-y-5 px-4 pb-4 pt-3 md:px-6 md:pb-6">
       <header>
         <div className="flex items-start justify-between gap-3">
-          <PageTitle icon={Bug} iconClassName="text-slate-500" description="Consulta e gestão de bloqueios de e-mail do Matrix SPFBL.">Mail Report</PageTitle>
+          <PageTitle icon={MailSearch} iconClassName="text-slate-500" description="Consulta e gestão de bloqueios de e-mail do Matrix SPFBL.">Mail Report</PageTitle>
         </div>
       </header>
       {error && <p role="alert" className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800">{error}</p>}

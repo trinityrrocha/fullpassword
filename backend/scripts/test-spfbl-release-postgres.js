@@ -273,8 +273,8 @@ async function main() {
     const bell = await call(securityController.getSecurityNotifications, 'admin');
     assert.equal(bell.code, 200, JSON.stringify(bell.body));
     const requested = bell.body.items.find((i) => i.title === 'Nova solicitação de revisão (SPFBL)'); assert.ok(requested, 'a new request reaches the administrators bell');
-    assert.match(requested.summary, /one\.example\.com/); assert.equal(requested.target_url, '/spfbl?tab=requests');
-    const failedBell = bell.body.items.find((i) => i.title === 'Desbloqueio SPFBL não concluído'); assert.ok(failedBell); assert.equal(failedBell.target_url, '/spfbl?tab=audit'); assert.equal(failedBell.severity, 'error');
+    assert.match(requested.summary, /one\.example\.com/); assert.equal(requested.target_url, '/mailreport?tab=requests');
+    const failedBell = bell.body.items.find((i) => i.title === 'Desbloqueio SPFBL não concluído'); assert.ok(failedBell); assert.equal(failedBell.target_url, '/mailreport?tab=audit'); assert.equal(failedBell.severity, 'error');
     assert.ok(!JSON.stringify(bell.body).includes('AUDIT_SECRET_SENTINEL'));
     assert.equal((await call(securityController.getSecurityNotifications, 'direct')).code, 403, 'ordinary accounts never see the bell');
 

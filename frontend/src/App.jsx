@@ -1,4 +1,4 @@
-import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import DashboardLayout from './layouts/DashboardLayout';
 import ReauthDialog from './components/ReauthDialog';
 
@@ -15,6 +15,12 @@ import Dashboard from './pages/Dashboard';
 import Spfbl from './pages/Spfbl';
 import ProtectedRoute from './components/ProtectedRoute';
 import { useAuth } from './context/AuthContext';
+
+// The page used to live at /spfbl: old bookmarks and e-mailed links keep working, with the query (?tab=...) preserved.
+const LegacyMailReportRedirect = () => {
+  const { search, hash } = useLocation();
+  return <Navigate to={`/mailreport${search}${hash}`} replace />;
+};
 
 function VaultAwareDashboardLayout() {
   const { vaultStateEpoch } = useAuth();
@@ -57,7 +63,8 @@ function App() {
             <Route path="/" element={<ClientsList />} />
             <Route path="/client/:id" element={<ClientVault />} />
             <Route path="/settings" element={<Settings />} />
-            <Route path="/spfbl" element={<Spfbl />} />
+            <Route path="/mailreport" element={<Spfbl />} />
+            <Route path="/spfbl" element={<LegacyMailReportRedirect />} />
             <Route path="/domains" element={<DomainManager />} />
           </Route>
 
