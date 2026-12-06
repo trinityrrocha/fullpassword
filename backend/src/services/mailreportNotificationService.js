@@ -2,7 +2,7 @@ const db = require('../config/database');
 const emailService = require('./emailService');
 const { classifyResult } = require('./spfblSentService');
 const { BLOCKED } = require('./spfblHistoryRepository');
-const { isPossiblyValidSender } = require('./mailreportValidSenders');
+const { isLegitimateBlockedEmail, dedupeAddresses } = require('./mailreportValidSenders');
 const { buildDigest, buildWeekly } = require('./mailreportReportBuilder');
 
 // Mailreport notifications. Who gets what: a user receives them only when a Super Admin switched them on for that account (off by default), and
@@ -126,7 +126,7 @@ const createService = ({ queryable = db, send = emailService.sendEmail, now = Da
   };
   const possiblyValid = async (domains, since, until) => {
     const rows = await blockedRows(domains, since, until);
-    const kept = rows.filter((r) => isPossiblyValidSender(r.sender || r.from_address));
+    const kept = dedupeAddresses(rows.filter((r) => isLegitimateBlockedEmail(r.sender || r.from_address)), (r) => r.sender || r.from_address);
     return {
       total: kept.length, truncated: rows.length >= READ_LIMIT,
       items: kept.slice(0, SAMPLE_LIMIT).map((r) => ({ at: r.arrival_at, sender: r.sender || r.from_address, recipient: r.recipient, category: CATEGORY_BY_RESULT[String(r.result).toUpperCase()] || null })),
