@@ -63,6 +63,8 @@ async function run() {
   assert.deepEqual(Object.keys(cards).sort(), [...dash.CARD_IDS].sort());
   for (const card of ['domains_health', 'domain_expirations', 'unlock_requests', 'spam_senders']) assert.deepEqual(cards[card], { available: false }, `${card} needs its module`);
   assert.equal(cards.security_alerts.available, true);
+  assert.equal(cards.server_metrics.available, true, 'server metrics need no module');
+  assert.ok(!cards.server_metrics.error && typeof cards.server_metrics.data.kernel === 'string', 'server metrics are collected from the host');
   assert.deepEqual(cards.last_backup.data, { last_success: null, last_run: null });
   assert.deepEqual(cards.recent_logins.data.items, []);
 

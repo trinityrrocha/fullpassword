@@ -1,6 +1,6 @@
 import { Link } from 'react-router-dom';
 import { formatDateTime, formatDay } from '../../utils/spfbl';
-import { CARD_NEEDS, ago, expiryTone, backupTone, formatBytes, healthPercent, mailSegments, providerLabel, seenFor } from '../../utils/dashboard';
+import { CARD_NEEDS, ago, formatPercent, formatUptime, usagePercent, usageTone, expiryTone, backupTone, formatBytes, healthPercent, mailSegments, providerLabel, seenFor } from '../../utils/dashboard';
 
 const TONE = Object.freeze({
   ok: { text: 'text-emerald-700', chip: 'bg-emerald-50 text-emerald-800 ring-emerald-200', dot: 'bg-emerald-500', bar: 'bg-emerald-500' },
@@ -194,7 +194,60 @@ function LastBackup({ data }) {
   );
 }
 
-const BODIES = Object.freeze({ domains_health: DomainsHealth, domain_expirations: DomainExpirations, security_alerts: SecurityAlerts, unlock_requests: UnlockRequests, spam_senders: SpamSenders, login_activity: LoginActivity, recent_logins: RecentLogins, last_backup: LastBackup });
+// One resource: used/free in text and a bar (SVG, the CSP forbids inline style). Unknown totals show a dash instead of an empty bar.
+function Meter({ label, used, free, total, empty = 'Indisponível' }) {
+  const percent = usagePercent(used, total);
+  const tone = usageTone(percent);
+  return (
+    <div className="space-y-1" data-meter={label}>
+      <div className="flex items-baseline justify-between gap-2 text-sm">
+        <span className="font-medium text-slate-900 dark:text-slate-100">{label}</span>
+        <span className={`tabular-nums font-semibold ${percent === null ? 'text-slate-500' : TONE[tone].text}`}>{formatPercent(percent)}</span>
+      </div>
+      <span className="block h-2 overflow-hidden rounded-[3px] bg-slate-200/70 dark:bg-white/10" role="img" aria-label={percent === null ? `${label}: indisponível` : `${label}: ${formatPercent(percent)} em uso`}>
+        {percent !== null && <Bar segments={[[tone, Math.max(percent, 1)]]} total={100} />}
+      </span>
+      <p className="text-xs text-slate-600 dark:text-slate-400">{total > 0 ? `${formatBytes(used)} usados · ${formatBytes(free)} livres · ${formatBytes(total)} no total` : empty}</p>
+    </div>
+  );
+}
+
+function ServerMetrics({ data }) {
+  const cores = data.cpu?.cores || [];
+  const overall = data.cpu?.overall ?? null;
+  const osName = data.os ? (data.os.pretty || data.os.name) : null;
+  return (
+    <div className="flex flex-1 flex-col gap-3">
+      <dl className="grid grid-cols-1 gap-x-4 gap-y-1 text-sm sm:grid-cols-2">
+        <div className="min-w-0"><dt className="text-xs text-slate-500">Sistema operacional</dt><dd className="break-words font-medium text-slate-900 dark:text-slate-100" data-server-os>{osName || 'Indisponível'}{data.os?.source === 'container' ? <span className="ml-1 text-xs font-normal text-amber-700" title="O arquivo do host não está montado no container: este nome descreve a imagem do container, não o servidor.">(do container)</span> : null}</dd></div>
+        <div className="min-w-0"><dt className="text-xs text-slate-500">Kernel</dt><dd className="break-words font-medium tabular-nums text-slate-900 dark:text-slate-100" data-server-kernel>{data.kernel || 'Indisponível'}{data.arch ? ` · ${data.arch}` : ''}</dd></div>
+      </dl>
+      {data.disk ? <Meter label="Disco (/)" used={data.disk.used} free={data.disk.free} total={data.disk.total} /> : <Meter label="Disco (/)" used={null} free={null} total={0} />}
+      {data.memory ? <Meter label="Memória RAM" used={data.memory.used} free={data.memory.available} total={data.memory.total} /> : <Meter label="Memória RAM" used={null} free={null} total={0} />}
+      {data.swap ? <Meter label="Swap" used={data.swap.used} free={data.swap.free} total={data.swap.total} empty="Sem swap configurada" /> : null}
+      <div className="space-y-1" data-meter="CPU">
+        <div className="flex items-baseline justify-between gap-2 text-sm">
+          <span className="font-medium text-slate-900 dark:text-slate-100">CPU ({cores.length || '—'} {cores.length === 1 ? 'núcleo' : 'núcleos'})</span>
+          <span className={`tabular-nums font-semibold ${overall === null ? 'text-slate-500' : TONE[usageTone(overall)].text}`}>{formatPercent(overall)}</span>
+        </div>
+        {cores.length > 0 ? (
+          <ul className="grid grid-cols-2 gap-x-4 gap-y-1">
+            {cores.map((value, index) => (
+              <li key={index} className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400" data-core={index}>
+                <span className="w-9 shrink-0">Núcleo {index}</span>
+                <span className="h-1.5 flex-1 overflow-hidden rounded-[2px] bg-slate-200/70 dark:bg-white/10" aria-hidden="true">{value !== null && <Bar segments={[[usageTone(value), Math.max(value, 1)]]} total={100} />}</span>
+                <span className="w-10 shrink-0 text-right tabular-nums">{formatPercent(value)}</span>
+              </li>
+            ))}
+          </ul>
+        ) : <p className="text-xs text-slate-500">Uso de CPU indisponível.</p>}
+        {data.cpu?.load && <p className="text-xs text-slate-600 dark:text-slate-400">Carga média: {data.cpu.load.map((n) => String(n).replace('.', ',')).join(' · ')}{data.uptime_seconds >= 0 ? ` · ligado há ${formatUptime(data.uptime_seconds)}` : ''}</p>}
+      </div>
+    </div>
+  );
+}
+
+const BODIES = Object.freeze({ domains_health: DomainsHealth, domain_expirations: DomainExpirations, security_alerts: SecurityAlerts, unlock_requests: UnlockRequests, spam_senders: SpamSenders, login_activity: LoginActivity, recent_logins: RecentLogins, last_backup: LastBackup, server_metrics: ServerMetrics });
 
 // One card's content: the module off, a failure of its own, or its data. The shell (title, handle) is drawn by the page.
 export function CardBody({ id, card }) {

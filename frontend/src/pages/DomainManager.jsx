@@ -85,8 +85,8 @@ export default function DomainManager() {
   const rblOn = data.settings?.rbl?.enabled === true || data.domains.some((domain) => domain.rbl);
   // Whole class names: the style sheet is built from the text of the source, so a template assembled at run time would not be found.
   const grid = sslOn
-    ? (rblOn ? 'md:grid-cols-[minmax(9rem,1fr)_10.5rem_6.5rem_8rem_8.5rem_6rem_6.5rem_7.5rem_6.5rem]' : 'md:grid-cols-[minmax(9rem,1fr)_10.5rem_6.5rem_8rem_8.5rem_6rem_7.5rem_6.5rem]')
-    : (rblOn ? 'md:grid-cols-[minmax(9rem,1fr)_10.5rem_6.5rem_8rem_8.5rem_6.5rem_7.5rem_6.5rem]' : 'md:grid-cols-[minmax(9rem,1fr)_10.5rem_6.5rem_8rem_8.5rem_7.5rem_6.5rem]');
+    ? (rblOn ? 'md:grid-cols-[minmax(12rem,1fr)_9.5rem_6.5rem_7.5rem_8rem_6rem_6.5rem_7.5rem_6.5rem]' : 'md:grid-cols-[minmax(12rem,1fr)_9.5rem_6.5rem_7.5rem_8rem_6rem_7.5rem_6.5rem]')
+    : (rblOn ? 'md:grid-cols-[minmax(12rem,1fr)_9.5rem_6.5rem_7.5rem_8rem_6.5rem_7.5rem_6.5rem]' : 'md:grid-cols-[minmax(12rem,1fr)_9.5rem_6.5rem_7.5rem_8rem_7.5rem_6.5rem]');
   const sortHeader = (key, label) => (
     <button type="button" onClick={() => { setSort(key); setPage(1); }} aria-pressed={sort === key} title={`Ordenar por ${label.toLowerCase()}`}
       className={`inline-flex items-center gap-1 rounded text-left text-xs font-semibold uppercase tracking-wide hover:text-slate-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-600 ${sort === key ? 'text-indigo-700' : 'text-slate-600'}`}>
@@ -96,7 +96,7 @@ export default function DomainManager() {
   const plainHeader = (label) => <span className="text-xs font-semibold uppercase tracking-wide text-slate-600">{label}</span>;
 
   return (
-    <div className="mx-auto max-w-7xl space-y-4 px-4 pb-4 pt-3 md:px-6 md:pb-6">
+    <div className="mx-auto max-w-[96rem] space-y-4 px-4 pb-4 pt-3 md:px-6 md:pb-6">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <PageTitle icon={Globe} description="Vencimento, DNS e certificado SSL dos domínios, consultados automaticamente por RDAP.">Domain Manager</PageTitle>
         <div className="flex flex-wrap items-center gap-2">
@@ -143,9 +143,9 @@ export default function DomainManager() {
             const problem = domain.snapshot && (domain.snapshot.lookup_status !== 'ok' || domain.snapshot.error_code);
             const lookupText = `${SOURCE_LABELS[domain.source] || domain.source} · ${lookupLabel(domain.snapshot)}${domain.snapshot?.error_code ? ` — ${errorLabel(domain.snapshot.error_code)}` : ''}`;
             return (
-              <li key={domain.id} data-domain-row className={`grid min-h-10 grid-cols-2 items-center gap-x-3 gap-y-1 px-3 py-1.5 md:h-10 md:py-0 ${grid}`}>
+              <li key={domain.id} data-domain-row className={`grid min-h-10 grid-cols-2 items-center gap-x-3 gap-y-1 px-3 py-1.5 md:min-h-10 md:py-0.5 ${grid}`}>
                 <div className="col-span-2 flex min-w-0 items-center gap-1.5 md:col-span-1">
-                  <button type="button" onClick={() => setDialog({ kind: 'detail', domain })} title={lookupText} className="truncate text-left text-sm font-medium text-indigo-700 underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-600">{domain.name}</button>
+                  <button type="button" onClick={() => setDialog({ kind: 'detail', domain })} title={lookupText} className="min-w-0 break-all text-left text-sm font-medium leading-tight text-indigo-700 underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-600">{domain.name}</button>
                   <span className="shrink-0 rounded bg-slate-100 px-1 text-[10px] font-medium uppercase text-slate-600">{SOURCE_LABELS[domain.source] || domain.source}</span>
                   {domain.alerts?.enabled && <span title={alertsLabel(domain.alerts)} className="shrink-0 text-indigo-700"><Bell className="h-3.5 w-3.5" aria-hidden="true" /><span className="sr-only">{alertsLabel(domain.alerts)}</span></span>}
                 </div>

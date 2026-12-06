@@ -74,6 +74,8 @@ services:
     volumes:
       - updater_requests:/var/lib/fullpassword-updater
       - backup_archives:/var/lib/fullpassword-backups
+      # Read-only: lets the dashboard name the host's distribution (Ubuntu, Debian...) instead of the container image's.
+      - /etc/os-release:/host/etc/os-release:ro
     networks:
       - fullpassword_network
 

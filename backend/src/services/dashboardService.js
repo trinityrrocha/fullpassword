@@ -2,9 +2,10 @@ const db = require('../config/database');
 const { isModuleEnabled } = require('./modulesService');
 const { NOTIFICATION_ACTIONS, NOTIFICATION_STATUSES, formatSecurityNotification } = require('../controllers/securityController');
 const { safeLogError } = require('../utils/safeLogger');
+const serverMetrics = require('./serverMetricsService');
 
 // The cards the dashboard can show, in their default order. The ids are the only values a saved layout may contain.
-const CARD_IDS = Object.freeze(['domains_health', 'domain_expirations', 'security_alerts', 'unlock_requests', 'spam_senders', 'login_activity', 'recent_logins', 'last_backup']);
+const CARD_IDS = Object.freeze(['domains_health', 'domain_expirations', 'security_alerts', 'unlock_requests', 'spam_senders', 'login_activity', 'recent_logins', 'last_backup', 'server_metrics']);
 const SP = "(CURRENT_TIMESTAMP AT TIME ZONE 'America/Sao_Paulo')::date";
 const iso = (value) => (value instanceof Date ? value.toISOString() : value || null);
 const day = (value) => (value instanceof Date ? value.toISOString().slice(0, 10) : value ? String(value).slice(0, 10) : null);
@@ -23,7 +24,7 @@ const validLayout = (input) => Boolean(input) && typeof input === 'object' && !A
   && Array.isArray(input.order) && Array.isArray(input.hidden) && input.order.length <= CARD_IDS.length && input.hidden.length <= CARD_IDS.length
   && [...input.order, ...input.hidden].every((id) => typeof id === 'string' && CARD_IDS.includes(id));
 
-const createService = ({ queryable = db } = {}) => {
+const createService = ({ queryable = db, metrics = serverMetrics.getService() } = {}) => {
   const getLayout = async (userId) => {
     const row = (await queryable.query('SELECT layout FROM user_dashboard_layouts WHERE user_id = $1', [userId])).rows[0];
     return normalizeLayout(row?.layout);
@@ -127,12 +128,14 @@ const createService = ({ queryable = db } = {}) => {
     return { last_success: shape(lastSuccess), last_run: shape(lastRun) };
   };
 
+  const serverMetricsCard = () => metrics.snapshot();
+
   // A card whose module is off is "unavailable", not an error; a card that fails is reported on its own and never takes the others down.
   const overview = async () => {
     const [domainManager, spfbl] = await Promise.all([isModuleEnabled('domain_manager', queryable).catch(() => false), isModuleEnabled('spfbl', queryable).catch(() => false)]);
     const plan = {
       domains_health: [domainManager, domainsHealth], domain_expirations: [domainManager, domainExpirations], security_alerts: [true, securityAlerts],
-      unlock_requests: [spfbl, unlockRequests], spam_senders: [spfbl, spamSenders], login_activity: [true, loginActivity], recent_logins: [true, recentLogins], last_backup: [true, lastBackup]
+      unlock_requests: [spfbl, unlockRequests], spam_senders: [spfbl, spamSenders], login_activity: [true, loginActivity], recent_logins: [true, recentLogins], last_backup: [true, lastBackup], server_metrics: [true, serverMetricsCard]
     };
     const cards = {};
     await Promise.all(Object.entries(plan).map(async ([id, [available, load]]) => {

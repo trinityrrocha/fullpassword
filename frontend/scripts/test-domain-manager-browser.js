@@ -61,7 +61,8 @@ const state = {
     { id: uid(1), name: 'exemplo.com.br', source: 'manual', active: true, snapshot: snap(), mail: MAIL_SUMMARY },
     { id: uid(2), name: 'vencido.com', source: 'spfbl', active: true, snapshot: snap({ expires_on: '2026-11-20', days_left: -6, ssl: { state: 'expired', not_after: null, issuer: null, protocol: null, error: null } }), mail: MAIL_BAD },
     { id: uid(3), name: 'novo.org', source: 'manual', active: true, snapshot: null },
-    ...Array.from({ length: 30 }, (_, i) => ({ id: uid(100 + i), name: `extra${String(i).padStart(2, '0')}.com`, source: 'manual', active: true, snapshot: null }))
+    { id: uid(99), name: 'contabilidade-e-assessoria-empresarial-grande.com.br', source: 'spfbl', active: true, snapshot: null },
+    ...Array.from({ length: 29 }, (_, i) => ({ id: uid(100 + i), name: `extra${String(i).padStart(2, '0')}.com`, source: 'manual', active: true, snapshot: null }))
   ]
 };
 
@@ -147,6 +148,12 @@ try {
   assert.ok(Math.abs(box.height - 40) < 1, `rows are 40px high (got ${box.height})`);
   const xs = await rows.evaluateAll((items) => items.slice(0, 5).map((item) => [...item.children].map((child) => Math.round(child.getBoundingClientRect().left))));
   assert.ok(xs.every((row) => JSON.stringify(row) === JSON.stringify(xs[0])), 'every row starts its columns at the same x');
+  // A long domain name is shown whole (never cut with an ellipsis) and stays inside its row, at a normal desktop width.
+  const longRow = rows.filter({ hasText: 'contabilidade-e-assessoria-empresarial-grande.com.br' });
+  const longName = longRow.getByRole('button', { name: 'contabilidade-e-assessoria-empresarial-grande.com.br', exact: true });
+  const fit = await longName.evaluate((el) => { const r = el.getBoundingClientRect(); const row = el.closest('[data-domain-row]').getBoundingClientRect(); return { clipped: el.scrollWidth > el.clientWidth, textOverflow: getComputedStyle(el).textOverflow, inside: r.left >= row.left && r.right <= row.right }; });
+  assert.deepEqual(fit, { clipped: false, textOverflow: 'clip', inside: true }, 'the whole domain name is visible');
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'no horizontal scroll with long names');
   assert.equal(await page.getByLabel('Ordenar por').count(), 0, 'the sort select is gone');
   assert.ok((await page.getByLabel('Buscar domínio').boundingBox()).width <= 200, 'the search box is short');
   assert.ok((await page.getByLabel('Buscar domínio').boundingBox()).height === 40, 'inputs are 40px high');
