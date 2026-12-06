@@ -54,7 +54,7 @@ export default function UserNotifications({ userId, value, onChange }) {
           text="Resumo diário nos horários agendados com falhas no envio e bloqueios de remetentes que parecem válidos, e um relatório geral toda semana." onToggle={(checked) => patch({ mailreport: checked })} />
         <Option id={`notif-reputation-${userId}`} icon={Radar} title="Reputação do domínio" checked={value.reputation} disabled={!value.canReputation}
           why="O usuário precisa de acesso ao Domain Manager (aba Domain Manager) e a conta precisa estar ativa."
-          text="Aviso no mesmo resumo quando um domínio dele entra em lista de bloqueio ou tem SPF, DKIM ou DMARC com problema." onToggle={(checked) => patch({ reputation: checked })} />
+          text="Lista, no mesmo resumo, os domínios dele com a reputação de cada um: lista de bloqueio, SPF, DKIM e DMARC." onToggle={(checked) => patch({ reputation: checked })} />
       </div>
       <div className="rounded-md bg-slate-50 p-3">
         <p className="text-sm font-medium text-slate-800">Enviar agora</p>

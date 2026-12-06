@@ -162,9 +162,13 @@ async function run() {
   assert.match(manual.to_masked, /^a\*\*\*@example\.invalid$/, 'the address is masked in the answer');
   assert.match(mails[0].subject, /^\[Envio manual\]/);
   assert.match(mails[0].attachments[0].content, /rep\.example\.com: Em lista de bloqueio \(2 listas\) · SPF com falha · DMARC ausente/);
-  assert.ok(!mails[0].attachments[0].content.includes('fine.example.com'), 'healthy domains are not listed');
+  assert.match(mails[0].attachments[0].content, /fine\.example\.com: Sem problemas/, 'every domain is listed with its result, healthy ones included');
+  assert.ok(mails[0].attachments[0].content.indexOf('rep.example.com') < mails[0].attachments[0].content.indexOf('fine.example.com'), 'domains with a problem come first');
   await service.sendNow(ADMIN, 'digest');
   assert.equal(mails.length, 2);
+  assert.ok(mails[1].html.includes('fine.example.com') && mails[1].html.includes('Sem problemas') && mails[1].html.includes('rep.example.com'), 'the daily e-mail lists every domain with its reputation in front');
+  assert.ok(mails[1].html.indexOf('rep.example.com') < mails[1].html.indexOf('fine.example.com'));
+  assert.match(mails[1].subject, /1 domínio\(s\) com alerta de reputação/);
   await assert.rejects(service.sendNow(ADMIN, 'daily'), (e) => e.code === 'MAILREPORT_KIND_INVALID');
   await assert.rejects(service.sendNow(GONE, 'digest'), (e) => e.code === 'MAILREPORT_USER_INACTIVE');
 

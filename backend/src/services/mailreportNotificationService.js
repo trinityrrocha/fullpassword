@@ -135,21 +135,22 @@ const createService = ({ queryable = db, send = emailService.sendEmail, now = Da
   };
   // Reputation = what the Domain Manager already knows: block-list verdicts and the mail-authentication checks. Only problems are listed.
   const reputation = async (domains) => {
-    if (domains.length === 0) return { items: [] };
+    if (domains.length === 0) return { items: [], alerts: 0 };
     const rows = (await queryable.query(
       `SELECT d.name, r.status AS rbl_status, r.listed_count, m.spf_status, m.dkim_status, m.dmarc_status
          FROM dm_domains d LEFT JOIN dm_rbl_checks r ON r.domain_id = d.id LEFT JOIN dm_mail_checks m ON m.domain_id = d.id
         WHERE d.id = ANY($1::uuid[]) ORDER BY d.name`, [domains.map((d) => d.id)])).rows;
-    const items = [];
-    for (const r of rows) {
+    // Every domain of the user is listed with its result, problems first; `alerts` counts only the ones with a problem.
+    const items = rows.map((r) => {
       const problems = [];
       if (r.rbl_status === 'listed') problems.push(`Em lista de bloqueio (${r.listed_count} ${Number(r.listed_count) === 1 ? 'lista' : 'listas'})`);
       if (['fail', 'absent'].includes(r.spf_status)) problems.push(r.spf_status === 'absent' ? 'SPF ausente' : 'SPF com falha');
       if (r.dkim_status === 'fail') problems.push('DKIM com falha');
       if (['fail', 'absent'].includes(r.dmarc_status)) problems.push(r.dmarc_status === 'absent' ? 'DMARC ausente' : 'DMARC com falha');
-      if (problems.length) items.push({ domain: r.name, problems });
-    }
-    return { items };
+      const checked = Boolean(r.rbl_status || r.spf_status || r.dkim_status || r.dmarc_status);
+      return { domain: r.name, problems, checked };
+    }).sort((a, b) => (b.problems.length > 0) - (a.problems.length > 0) || a.domain.localeCompare(b.domain));
+    return { items, alerts: items.filter((i) => i.problems.length > 0).length };
   };
 
   const buildFor = async (user, kind, { since, until }, prefs) => {
@@ -169,7 +170,7 @@ const createService = ({ queryable = db, send = emailService.sendEmail, now = Da
         const valid = await possiblyValid(names, since, until);
         blocked = { total: valid.total, truncated: valid.truncated, items: valid.items };
       }
-      return { data: { period, failures, blocked, reputation: rep, includeMailreport: wantMailreport }, empty: failures.total === 0 && blocked.total === 0 && (!rep || rep.items.length === 0), applicable: wantMailreport || wantReputation };
+      return { data: { period, failures, blocked, reputation: rep, includeMailreport: wantMailreport }, empty: failures.total === 0 && blocked.total === 0 && (!rep || rep.alerts === 0), applicable: wantMailreport || wantReputation };
     }
     const sent = wantMailreport ? await sentCounts(names, since, until) : { sent: 0, failed: 0, deferred: 0 };
     const cats = wantMailreport ? await blockedCounts(names, since, until) : { banimento: 0, 'segurança': 0, 'inexistência': 0 };

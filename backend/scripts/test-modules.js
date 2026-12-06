@@ -62,7 +62,7 @@ async function run() {
   }
   assert.equal(await service.isModuleEnabled('spfbl'), true);
   const listed = await service.listModules();
-  assert.deepEqual(listed.map((m) => [m.key, m.name, m.enabled]), [['spfbl', 'SPFBL', true], ['domain_manager', 'Domain Manager', false]]);
+  assert.deepEqual(listed.map((m) => [m.key, m.name, m.enabled]), [['spfbl', 'Mail Report', true], ['domain_manager', 'Domain Manager', false]]);
 
   // Menu: booleans only; disabled => nobody; enabled => Super Admin; others only through a registered grant check.
   await service.setModuleEnabled('spfbl', false, adminId);
