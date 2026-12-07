@@ -12,6 +12,11 @@ const MODULES = Object.freeze({
     key: 'domain_manager',
     name: 'Domain Manager',
     description: 'Lista de domínios com vencimento, DNS e certificado SSL, consultados por RDAP, com alertas de vencimento.'
+  }),
+  monitor: Object.freeze({
+    key: 'monitor',
+    name: 'Monitoramento',
+    description: 'Agentes de monitoramento da internet e dos equipamentos dos clientes, com registro, aprovação, perfis e configuração central.'
   })
 });
 

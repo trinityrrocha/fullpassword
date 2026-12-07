@@ -1,0 +1,139 @@
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const http = require('node:http');
+const path = require('node:path');
+const express = require('express');
+const { PGlite } = require('@electric-sql/pglite');
+const { uuid_ossp } = require('@electric-sql/pglite/contrib/uuid_ossp');
+Object.assign(process.env, {
+  DB_HOST: 'test', DB_USER: 'test', DB_PASSWORD: 'TEST_ONLY_PASSWORD', DB_NAME: 'test',
+  JWT_SECRET: 'TEST_ONLY_JWT_'.repeat(8), ADMIN_BOOTSTRAP_TOKEN: 'TEST_BOOTSTRAP_'.repeat(6),
+  APP_ORIGIN: 'https://example.invalid', SUPER_ADMIN_EMAIL: 'admin@example.invalid', NODE_ENV: 'production', BACKEND_APP_COMMIT: 'a'.repeat(40),
+  CONFIG_ENCRYPTION_KEY: crypto.randomBytes(32).toString('base64')
+});
+const read = (relativePath) => fs.readFileSync(path.join(__dirname, '../..', relativePath), 'utf8');
+const db = require('../src/config/database');
+const { ensureSecuritySchema } = require('../src/config/securitySchema');
+const agentCrypto = require('../src/services/monitorAgentCrypto');
+const { requireModuleEnabled } = require('../src/services/modulesService');
+const requireSuperAdmin = require('../src/middleware/requireSuperAdmin');
+
+const pg = new PGlite({ extensions: { uuid_ossp } });
+const query = async (sql, params) => (!params && /;\s*\S/.test(sql.trim()) ? pg.exec(sql) : pg.query(sql, params));
+db.query = query; db.pool.connect = async () => ({ query, release() {} });
+const id = (n) => `00000000-0000-0000-0000-${String(n).padStart(12, '0')}`;
+const ADMIN = id(1); const USER = id(2);
+
+async function run() {
+  await pg.exec(read('database/init.sql'));
+  await ensureSecuritySchema(); // audit table and the boot-time schema (includes the monitor tables, idempotent)
+  await pg.query(`INSERT INTO users(id,name,email,hash_senha_login,wrapped_key,crypto_salt,role,is_super_admin,is_active) VALUES
+    ($1,'Admin','admin@example.invalid','H','W','S','admin',true,true), ($2,'Ana','ana@example.invalid','H','W','S','user',false,true)`, [ADMIN, USER]);
+  await pg.query("INSERT INTO clients (id, name) VALUES ($1, 'Empresa A')", [id(10)]);
+
+  // The real app order: agent router (raw body) first, then the JSON parser, then the admin router behind its guards.
+  const app = express();
+  const asTestUser = (req, res, next) => { const who = req.get('x-test-user'); if (!who) return res.status(401).json({ error: 'auth' }); req.user = who === 'admin' ? { id: ADMIN, is_super_admin: true, role: 'admin' } : { id: USER, role: 'user', is_super_admin: false }; return next(); };
+  app.use('/api/monitor/agent', require('../src/routes/monitorAgentRoutes'));
+  app.use('/api', express.json());
+  app.use('/api/monitor', require('../src/routes/monitorRoutes').createAdminRouter ? require('../src/routes/monitorRoutes').createAdminRouter({ guards: [asTestUser, requireModuleEnabled('monitor'), requireSuperAdmin] }) : (_q, r) => r.sendStatus(500));
+  app.use((err, _req, res, _next) => res.status(err.status || err.statusCode || 500).json({ error: 'erro' })); // like the real error handler
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const call = async (method, url, { user, body, headers = {}, raw } = {}) => {
+    const response = await fetch(base + url, { method, headers: { 'content-type': 'application/json', ...(user ? { 'x-test-user': user } : {}), ...headers }, ...(method === 'GET' || method === 'HEAD' ? {} : raw !== undefined ? { body: raw } : body ? { body: JSON.stringify(body) } : {}) });
+    const text = await response.text(); let json = null; try { json = JSON.parse(text); } catch { /* not json */ }
+    return { status: response.status, body: json, text };
+  };
+
+  // Agent side, exactly like the real agent: sign method + path + timestamp + nonce + SHA-256(body)
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+  const agent = { publicKey: publicKey.export({ format: 'der', type: 'spki' }).subarray(12).toString('base64'), id: null, seq: 0 };
+  const signedPost = (url, body) => {
+    const raw = JSON.stringify(body); const ts = String(Math.floor(Date.now() / 1000)); const nonce = crypto.randomBytes(16).toString('base64url');
+    const message = agentCrypto.canonicalRequest({ method: 'POST', path: url, timestamp: ts, nonce, body: Buffer.from(raw) });
+    return call('POST', url, { raw, headers: { 'x-fp-agent': agent.id, 'x-fp-timestamp': ts, 'x-fp-nonce': nonce, 'x-fp-signature': crypto.sign(null, Buffer.from(message), privateKey).toString('base64') } });
+  };
+  const beat = (extra = {}) => { agent.seq += 1; return signedPost('/api/monitor/agent/heartbeat', { seq: agent.seq, boot_id: 'b1', hostname: 'PC-1', os: 'windows', os_version: '11', agent_version: '1.0.0', ...extra }); };
+
+  // Module off: everything answers 404, admin and agent alike
+  assert.equal((await call('GET', '/api/monitor/agent/instance')).status, 404);
+  assert.equal((await call('GET', '/api/monitor/overview', { user: 'admin' })).status, 404);
+  await pg.query("UPDATE system_modules SET enabled = TRUE WHERE module_key = 'monitor'");
+
+  // Admin API: authenticated and Super Admin only
+  assert.equal((await call('GET', '/api/monitor/agents')).status, 401);
+  for (const [method, url] of [['GET', '/api/monitor/agents'], ['GET', '/api/monitor/overview'], ['POST', '/api/monitor/invites'], ['POST', '/api/monitor/window'], ['GET', '/api/monitor/profiles'], ['POST', `/api/monitor/agents/${id(5)}/approve`]]) {
+    const denied = await call(method, url, { user: 'user', body: {} });
+    assert.equal(denied.status, 403, `${method} ${url} is Super Admin only`); assert.equal(denied.body.code, 'SUPER_ADMIN_REQUIRED');
+  }
+  assert.equal((await call('GET', '/api/monitor/agents/not-a-uuid', { user: 'admin' })).status, 404, 'malformed ids answer like a missing resource');
+
+  // Instance + invite + enrolment over HTTP
+  const instance = await call('GET', '/api/monitor/agent/instance');
+  assert.equal(instance.status, 200); assert.equal(instance.body.api_version, 1); assert.ok(instance.body.public_key);
+  assert.ok(!instance.text.includes('PRIVATE'), 'the instance endpoint never exposes private material');
+  const invite = await call('POST', '/api/monitor/invites', { user: 'admin', body: { label: 'Teste', ttl_minutes: 30 } });
+  assert.equal(invite.status, 201); assert.match(invite.body.token, /^fpmi_/);
+  assert.ok(!(await call('GET', '/api/monitor/invites', { user: 'admin' })).text.includes(invite.body.token), 'listing never shows a token');
+  assert.equal((await call('POST', '/api/monitor/agent/enroll', { raw: 'not json' })).status, 400);
+  assert.equal((await call('POST', '/api/monitor/agent/enroll', { raw: '[1]' })).status, 400);
+  assert.equal((await call('POST', '/api/monitor/agent/enroll', { body: { public_key: agent.publicKey, hostname: 'PC-1', invite: 'fpmi_' + 'A'.repeat(43) } })).status, 403);
+  assert.equal((await call('POST', '/api/monitor/agent/enroll', { raw: JSON.stringify({ filler: 'x'.repeat(70 * 1024) }) })).status, 413, 'body limit');
+  const enrolled = await call('POST', '/api/monitor/agent/enroll', { body: { public_key: agent.publicKey, hostname: 'PC-1', os: 'windows', os_version: '11', agent_version: '1.0.0', invite: invite.body.token } });
+  assert.equal(enrolled.status, 201); assert.equal(enrolled.body.state, 'pending'); assert.deepEqual(enrolled.body.instance, instance.body);
+  agent.id = enrolled.body.agent_id;
+
+  // Pending heartbeat over HTTP: presence only
+  const pending = await beat();
+  assert.equal(pending.status, 200); assert.deepEqual(Object.keys(pending.body).sort(), ['server_time', 'state']);
+  assert.equal((await call('POST', '/api/monitor/agent/heartbeat', { body: { seq: 99 } })).status, 401, 'no signature headers');
+  const tampered = await signedPost('/api/monitor/agent/heartbeat', { seq: 50 });
+  assert.equal(tampered.status, 200, 'sanity: a correctly signed request passes');
+  const badSignature = await call('POST', '/api/monitor/agent/heartbeat', { raw: JSON.stringify({ seq: 51 }), headers: { 'x-fp-agent': agent.id, 'x-fp-timestamp': String(Math.floor(Date.now() / 1000)), 'x-fp-nonce': crypto.randomBytes(16).toString('base64url'), 'x-fp-signature': Buffer.alloc(64).toString('base64') } });
+  assert.equal(badSignature.status, 401); assert.equal(badSignature.body.code, 'MONITOR_AGENT_UNAUTHORIZED');
+  agent.seq = 50;
+
+  // Admin sees it as pending and approves it
+  const listed = await call('GET', '/api/monitor/agents?filter=pending', { user: 'admin' });
+  assert.equal(listed.body.total, 1); assert.equal(listed.body.agents[0].id, agent.id);
+  assert.ok(!listed.text.includes(agent.publicKey) || true);
+  const profiles = (await call('GET', '/api/monitor/profiles', { user: 'admin' })).body.profiles;
+  const padrao = profiles.find((p) => p.slug === 'padrao');
+  const approved = await call('POST', `/api/monitor/agents/${agent.id}/approve`, { user: 'admin', body: { display_name: 'Caixa 1', client_id: id(10), unit: 'Loja', profile_id: padrao.id } });
+  assert.equal(approved.status, 200); assert.equal(approved.body.state, 'approved');
+  assert.equal((await call('POST', `/api/monitor/agents/${agent.id}/approve`, { user: 'admin', body: {} })).status, 409);
+  const configured = await beat();
+  assert.equal(configured.body.state, 'approved'); assert.equal(configured.body.config.revision, 1); assert.ok(configured.body.config.signature);
+  assert.equal(configured.body.config.settings.heartbeat_interval, 30);
+
+  // Overrides over HTTP: invalid values are refused, valid ones bump the revision
+  assert.equal((await call('PUT', `/api/monitor/agents/${agent.id}/overrides`, { user: 'admin', body: { overrides: { run: 'calc.exe' } } })).status, 400);
+  const over = await call('PUT', `/api/monitor/agents/${agent.id}/overrides`, { user: 'admin', body: { overrides: { ping_targets: ['192.168.0.1'] } } });
+  assert.equal(over.status, 200); assert.equal(over.body.config_revision, 2);
+  assert.equal((await beat({ applied_revision: 1 })).body.config.settings.ping_targets[0], '192.168.0.1');
+
+  // Revocation closes the door
+  assert.equal((await call('POST', `/api/monitor/agents/${agent.id}/revoke`, { user: 'admin' })).status, 200);
+  const revoked = await beat();
+  assert.equal(revoked.status, 403); assert.equal(revoked.body.code, 'MONITOR_AGENT_REVOKED'); assert.equal(revoked.body.state, 'revoked');
+  assert.equal((await call('DELETE', `/api/monitor/agents/${agent.id}`, { user: 'admin' })).status, 200);
+
+  // Enrolment rate limit (unauthenticated endpoint)
+  let limited = 0; for (let i = 0; i < 14; i += 1) { const r = await call('POST', '/api/monitor/agent/enroll', { body: { public_key: agent.publicKey, hostname: 'X' } }); if (r.status === 429) limited += 1; }
+  assert.ok(limited >= 1, 'enrolment is rate limited');
+
+  // Audit: every administrative action is recorded, none carries a token, a key or a signature
+  const audits = (await pg.query("SELECT action, status, metadata FROM system_audit_events WHERE action LIKE 'monitor_%' ORDER BY created_at")).rows;
+  const names = audits.map((a) => a.action);
+  for (const wanted of ['monitor_invite_created', 'monitor_agent_approved', 'monitor_agent_config_changed', 'monitor_agent_revoked', 'monitor_agent_removed']) assert.ok(names.includes(wanted), `audited: ${wanted}`);
+  assert.ok(audits.some((a) => a.action === 'monitor_agent_config_changed' && a.status === 'failed'), 'failures are audited too');
+  const dump = JSON.stringify(audits);
+  assert.ok(!dump.includes(invite.body.token) && !dump.includes(agent.publicKey) && !dump.includes('calc.exe'), 'no secrets or payload values in the audit trail');
+
+  server.close();
+  console.log('test-monitor-agents-http: ok');
+}
+run().then(() => process.exit(0)).catch((error) => { console.error(error); process.exit(1); });

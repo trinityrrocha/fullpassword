@@ -1,0 +1,65 @@
+# Monitoramento: agentes (FullPassword Monitor Agent)
+
+Módulo **Monitoramento** (`monitor`, desligado por padrão; ativado em Configurações > Módulos). Esta é a base do servidor: registro, aprovação, identidade, heartbeat, perfis e configuração central. O agente para Windows e o painel vêm em PRs seguintes; o agente para Linux fica para depois.
+
+## Princípios
+
+- O agente **sempre inicia** a comunicação (HTTPS). Nenhuma porta é aberta no cliente.
+- Identidade = UUID + par de chaves **Ed25519** gerado no equipamento. Nome, hostname, IP, cliente e unidade são atributos que mudam sem alterar a identidade.
+- O servidor só entrega **valores declarativos** de parâmetros conhecidos. Nunca comando, script, executável, caminho de arquivo ou SQL (`monitorProfiles.js` recusa qualquer chave desconhecida).
+- Antes da aprovação o agente só envia presença e identificação, e só recebe `{state, server_time}`.
+- Todas as ações administrativas exigem Super Admin e são auditadas (`monitor_*`), sem token, chave, assinatura ou valores da configuração.
+
+## Registro e aprovação
+
+1. O Super Admin cria um **convite** (`POST /api/monitor/invites`; validade de 5 min a 7 dias, uso único, revogável; o token `fpmi_…` só aparece na criação e fica guardado como hash SHA-256) ou abre uma **janela de inscrição** (`POST /api/monitor/window`: até 120 min e 50 inscrições, fecha sozinha).
+2. O agente chama `GET /api/monitor/agent/instance` (versão da API, id e **chave pública da instalação**, que ele fixa) e depois `POST /api/monitor/agent/enroll` com `{invite?, public_key, hostname, os, os_version, agent_version}`. `public_key` é o Base64 dos 32 bytes da chave Ed25519.
+3. O equipamento nasce `pending`, sem empresa. A mesma chave enviada de novo devolve o mesmo agente. Há limite de 200 pendentes e de 10 tentativas por 15 min por endereço.
+4. O Super Admin **aprova** (`POST /agents/:id/approve`: nome, cliente, unidade, perfil) ou **recusa**. Só então o agente recebe configuração (`config_revision = 1`).
+
+Estados: `pending`, `approved`, `suspended`, `revoked` (final), `rejected`.
+
+## Requisições assinadas do agente
+
+Cabeçalhos: `X-FP-Agent` (UUID), `X-FP-Timestamp` (segundos Unix, tolerância de 120 s), `X-FP-Nonce` (Base64url, 16 a 64 caracteres, único por requisição), `X-FP-Signature` (Base64 da assinatura Ed25519 de 64 bytes).
+
+Texto assinado (linhas separadas por `\n`):
+
+```
+v1
+<MÉTODO em maiúsculas>
+<caminho com query, ex.: /api/monitor/agent/heartbeat>
+<timestamp>
+<nonce>
+<sha256 hex do corpo bruto>
+```
+
+O servidor valida formato, relógio, agente e assinatura, e **só depois** registra o nonce (reuso = recusado, proteção contra replay; nonces antigos são apagados). Corpo máximo de 64 KB. Respostas de falha de autenticação são iguais para agente desconhecido e assinatura inválida (`401 MONITOR_AGENT_UNAUTHORIZED`). Agente revogado recebe `403 MONITOR_AGENT_REVOKED` com `state`.
+
+## Heartbeat
+
+`POST /api/monitor/agent/heartbeat` com `{seq, boot_id, hostname, os, os_version, agent_version, local_ips?, applied_revision?, apply_state?, apply_error?}`.
+
+- `seq` cresce sempre. Uma assinatura válida com `seq` que **voltou** indica a mesma identidade em duas máquinas (VM clonada) ou restauração: o agente é suspenso (`duplicate_flag`) até uma pessoa decidir (Retomar reinicia a sequência).
+- Resposta de agente aprovado: `{state, server_time, desired_revision, config?}`. `config` vem quando `applied_revision` difere de `desired_revision`: `{revision, settings, signature}`.
+- `signature` é a assinatura Ed25519 do **servidor** (chave da instalação, guardada cifrada) sobre `fpcfg1\n<agent_id>\n<revision>\n<JSON canônico das settings>`. O agente confere com a chave fixada no registro; a assinatura não vale para outro agente nem outra revisão.
+- `apply_state`: `applying`, `applied`, `rejected` (configuração recusada pelo agente) ou `failed`. Uma configuração inválida mantém a última válida.
+- Mudanças de hostname, IP, reinício e versão ficam no histórico do agente sem criar equipamento duplicado.
+
+## Configuração
+
+Parâmetros (inteiros com limites validados no servidor e de novo no agente): intervalos de ping, DNS, HTTPS, CPU, memória, disco, interfaces, serviços, heartbeat, telemetria e IP público; contagem e timeout de ping; falhas para alerta e sucessos para recuperação; limites de perda, latência, jitter, CPU, memória e disco; chaves `enable_*` por coleta; listas (`ping_targets`, `gateways`, `dns_targets`, `https_targets`, `services`, `interfaces`, no máximo 10, 30 ou 20 itens, sem repetição) e `maintenance_windows`/`working_hours`. Destinos HTTPS: só `https`, porta 443, sem usuário e senha. Sem faixas de rede (CIDR) nos destinos.
+
+Configuração efetiva = padrões, depois perfil, depois ajustes do agente. Perfis iniciais (Econômico, Padrão, Crítico) são somente leitura; duplique para personalizar. Editar um perfil, trocar o perfil ou ajustar um agente gera nova revisão. Troca em massa (`POST /agents/bulk-profile`) mostra o impacto antes e só aplica com `confirm: true`.
+
+## Cliente e histórico
+
+`monitor_agent_events` guarda cada evento com o cliente vigente **na hora**. Uma transferência (`PUT /agents/:id/link`) registra origem e destino, e o histórico anterior continua com o cliente antigo.
+
+## Backup
+
+`monitor_settings`, `monitor_profiles`, `monitor_enrollment_invites`, `monitor_agents` e `monitor_agent_events` entram no backup. Os nonces anti-replay não entram.
+
+## Fora desta etapa
+
+Painel (Monitoramento > Agentes), notificação de pendentes, telemetria e dashboards, instalador e serviço do Windows, atualização do agente, fila offline e agente Linux. Os testes de instalador, reinicialização e serviço exigem máquinas Windows reais e não são executáveis no ambiente de desenvolvimento atual.
