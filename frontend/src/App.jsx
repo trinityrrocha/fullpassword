@@ -11,6 +11,7 @@ import ClientVault from './pages/ClientVault';
 import TeamList from './pages/TeamList';
 import Settings from './pages/Settings';
 import DomainManager from './pages/DomainManager';
+import Monitoring from './pages/Monitoring';
 import Dashboard from './pages/Dashboard';
 import Spfbl from './pages/Spfbl';
 import ProtectedRoute from './components/ProtectedRoute';
@@ -71,6 +72,7 @@ function App() {
           {/* Dashboard: só o Super Admin */}
           <Route element={<ProtectedRoute requireSuperAdmin />}>
             <Route path="/dashboard" element={<Dashboard />} />
+            <Route path="/monitoring" element={<Monitoring />} />
           </Route>
 
           {/* Rotas apenas para administradores */}

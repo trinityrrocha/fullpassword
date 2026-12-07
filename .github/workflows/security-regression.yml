@@ -97,6 +97,9 @@ jobs:
       - name: Team dialog Notificações tab browser regression (synthetic localhost only)
         working-directory: frontend
         run: PLAYWRIGHT_MODULE_PATH="$RUNNER_TEMP/modal-browser-tools/node_modules/playwright/index.mjs" npm run test:team-notifications:browser
+      - name: Monitoring panel browser regression (synthetic localhost only)
+        working-directory: frontend
+        run: PLAYWRIGHT_MODULE_PATH="$RUNNER_TEMP/modal-browser-tools/node_modules/playwright/index.mjs" npm run test:monitoring:browser
       - name: Dashboard browser regression (synthetic localhost only)
         working-directory: frontend
         run: PLAYWRIGHT_MODULE_PATH="$RUNNER_TEMP/modal-browser-tools/node_modules/playwright/index.mjs" npm run test:dashboard:browser
