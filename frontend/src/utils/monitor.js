@@ -10,7 +10,7 @@ export const agentStatus = (agent) => {
   return { label: STATE_LABELS[agent.state] || agent.state, tone: agent.state === 'pending' ? 'amber' : 'red' };
 };
 export const TONES = Object.freeze({
-  green: 'bg-emerald-100 text-emerald-900', slate: 'bg-slate-200 text-slate-800', amber: 'bg-amber-100 text-amber-900', red: 'bg-red-100 text-red-900'
+  green: 'bg-emerald-100 text-emerald-800', slate: 'bg-slate-200 text-slate-800', amber: 'bg-amber-100 text-amber-900', red: 'bg-red-100 text-red-900'
 });
 const EVENT_LABELS = Object.freeze({
   enrolled: 'Inscrito', approved: 'Aprovado', rejected: 'Rejeitado', suspended: 'Suspenso', resumed: 'Reativado', revoked: 'Revogado', renamed: 'Renomeado',

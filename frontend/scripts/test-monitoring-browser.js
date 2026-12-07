@@ -98,6 +98,15 @@ try {
   await page.getByLabel('Buscar equipamentos').fill('');
   await page.getByRole('row', { name: /PC-1/ }).waitFor();
 
+  // dark mode: the status badges stay readable (the green "Online" was dark green on dark green)
+  const luminance = (css) => { const m = css.match(/\d+(\.\d+)?/g).slice(0, 3).map(Number).map((v) => { const c = v / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; }); return 0.2126 * m[0] + 0.7152 * m[1] + 0.0722 * m[2]; };
+  const ratio = (a, b) => { const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x); return (hi + 0.05) / (lo + 0.05); };
+  await page.evaluate(() => document.documentElement.classList.add('dark'));
+  const badge = page.getByRole('row', { name: /PC-1/ }).getByText('Online', { exact: true });
+  const [fg, bg] = await badge.evaluate((el) => [getComputedStyle(el).color, getComputedStyle(el).backgroundColor]);
+  assert.ok(ratio(fg, bg) >= 4.5, `dark mode Online badge contrast ${ratio(fg, bg).toFixed(2)} (${fg} on ${bg})`);
+  await page.evaluate(() => document.documentElement.classList.remove('dark'));
+
   // approve: company is required, then approval posts company/unit/profile
   await page.getByRole('row', { name: /PC-3/ }).getByRole('button', { name: 'Aprovar' }).click();
   const dialog = page.getByRole('dialog');
