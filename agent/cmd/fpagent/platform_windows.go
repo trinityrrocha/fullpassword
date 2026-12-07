@@ -47,10 +47,18 @@ func installDir() string {
 	return filepath.Join(base, "FullPassword", "Agent")
 }
 
+// aclArgs uses well-known SIDs, never account names: "Administrators" does not exist on a Windows in another language
+// (it is "Administradores" in Portuguese), and icacls fails with error 1332.
+func aclArgs(dir string) []string {
+	return []string{dir, "/inheritance:r", "/grant:r",
+		"*S-1-5-18:(OI)(CI)F",     // SYSTEM
+		"*S-1-5-32-544:(OI)(CI)F", // Administrators
+		"*S-1-5-19:(OI)(CI)M"}     // LOCAL SERVICE
+}
+
 // restrictACL leaves the state folder to SYSTEM and Administrators (full) and to the service account (modify), nobody else.
 func restrictACL(dir string) error {
-	out, err := exec.Command("icacls", dir, "/inheritance:r", "/grant:r",
-		"SYSTEM:(OI)(CI)F", "Administrators:(OI)(CI)F", "LOCAL SERVICE:(OI)(CI)M").CombinedOutput()
+	out, err := exec.Command("icacls", aclArgs(dir)...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("restricting %s: %v: %s", dir, err, out)
 	}
