@@ -196,7 +196,7 @@ async function run() {
   await assert.rejects(service.createMeshSession(readOnlyAgent.id, { view: 'desktop' }, ADMIN), code('MONITOR_AGENT_STATE', 409), 'a suspended (possibly cloned) machine is not opened');
 
   assert.match(read('backend/src/services/reauthService.js'), /\^monitor_mesh_settings\$/, 'the identity check accepts this purpose');
-  assert.match(read('backend/src/services/reauthService.js'), /monitor_mesh_session\)/, 'and the per-device purpose of a session');
+  assert.match(read('backend/src/services/reauthService.js'), /monitor_mesh_session\|spfbl_access/, 'and the per-device purpose of a session');
   assert.match(read('backend/src/routes/monitorRoutes.js'), /put\('\/mesh-settings', reauth\('monitor_mesh_settings'\)/, 'the route asks for it');
   assert.equal(require('../src/config/backupTables').BACKUP_TABLES.includes('monitor_settings'), true, 'the (encrypted) settings are part of the backup');
   console.log('test-monitor-mesh: ok');
