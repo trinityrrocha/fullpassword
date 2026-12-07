@@ -16,6 +16,7 @@ const verifyRuntimeSchema=async(queryable=db)=>{
   await queryable.query('SELECT id,name,responsible FROM monitor_companies LIMIT 0');
   await queryable.query('SELECT company_id,max_uses,uses,auto_approve,unit,profile_id FROM monitor_enrollment_invites LIMIT 0');
   await queryable.query('SELECT company_id FROM monitor_agents LIMIT 0');
+  await queryable.query('SELECT agent_id,kind,target,collected_at,company_id,n,loss_pct,latency_ms,jitter_ms,used_pct,max_pct,total_bytes,free_bytes FROM monitor_samples LIMIT 0');
   await queryable.query('SELECT instance_id,signing_public_key,signing_private_key_enc,window_open_until,window_remaining FROM monitor_settings LIMIT 0');
   await queryable.query('SELECT a.id,a.public_key,a.key_fingerprint,a.state,a.client_id,a.profile_id,a.overrides,a.config_revision,a.applied_revision,a.apply_state,a.local_ips,a.last_seq,a.last_seen_at,a.duplicate_flag,p.slug,p.settings,i.token_hash,i.used_by_agent,e.kind,e.detail,n.nonce FROM monitor_agents a CROSS JOIN monitor_profiles p CROSS JOIN monitor_enrollment_invites i CROSS JOIN monitor_agent_events e CROSS JOIN monitor_agent_nonces n LIMIT 0');
   await queryable.query('SELECT user_shares FROM vault_migration_stages LIMIT 0');
