@@ -5,6 +5,7 @@ import SpfblSettingsTab from '../components/spfbl/SpfblSettingsTab';
 import SpfblAccessPanel from '../components/spfbl/SpfblAccessPanel';
 import SpfblOwnScope from '../components/spfbl/SpfblOwnScope';
 import SpfblDashboard from '../components/spfbl/SpfblDashboard';
+import SpfblSendTab from '../components/spfbl/SpfblSendTab';
 import SpfblHistoryTabs from '../components/spfbl/SpfblHistoryTabs';
 import SpfblRequests from '../components/spfbl/SpfblRequests';
 import SpfblAudit from '../components/spfbl/SpfblAudit';
@@ -57,8 +58,8 @@ function useAdminData(enabled, onOverviewChange) {
   return { servers, domains, grants, users, errors, refreshOverview, loadDomains, loadAccess, reloadAfterSync };
 }
 
-const TABS = { dashboard: 'Dashboard', history: 'Histórico', requests: 'Solicitações', audit: 'Auditoria', access: 'Acessos', settings: 'Configurações do Mail Report' };
-const tabsFor = (role) => Object.keys(TABS).filter((key) => (role === 'super_admin' || !['audit', 'settings'].includes(key)));
+const TABS = { dashboard: 'Dashboard', history: 'Histórico', requests: 'Solicitações', audit: 'Auditoria', send: 'Envio de relatórios', access: 'Acessos', settings: 'Configurações do Mail Report' };
+const tabsFor = (role) => Object.keys(TABS).filter((key) => (role === 'super_admin' || !['audit', 'send', 'settings'].includes(key)));
 const tabLabel = (role, key) => (key === 'access' && role !== 'super_admin' ? 'Meu acesso' : TABS[key]);
 
 export default function Spfbl() {
@@ -96,6 +97,7 @@ export default function Spfbl() {
       {overview && tab === 'history' && <SpfblHistoryTabs />}
       {overview && tab === 'requests' && <SpfblRequests />}
       {overview?.role === 'super_admin' && tab === 'audit' && <SpfblAudit />}
+      {overview?.role === 'super_admin' && tab === 'send' && <SpfblSendTab users={adminData.users} />}
       {overview?.role === 'super_admin' && tab === 'access' && (
         <SpfblAccessPanel grants={adminData.grants} users={adminData.users} domains={adminData.domains} loadError={adminData.errors.access} onReload={adminData.loadAccess} />
       )}
