@@ -44,6 +44,8 @@ try {
   const mk = (n, extra) => ({ id: uid(n), state: 'approved', hostname: `PC-${n}`, display_name: null, name: `PC-${n}`, os: 'Windows 11', os_version: '23H2', agent_version: '0.1.0', company_id: uid(900), company_name: 'Empresa Alfa', unit: 'Matriz', profile_id: uid(801), profile_name: 'Padrão', config_revision: 1, applied_revision: 1, apply_state: 'applied', apply_error: null, local_ips: ['10.0.0.' + n], observed_ip: '203.0.113.' + n, last_seen_at: new Date().toISOString(), duplicate_flag: false, created_at: new Date().toISOString(), approved_at: new Date().toISOString(), key_fingerprint: 'ab:cd', online: true, ...extra });
   let agents = [mk(1, {}), mk(2, { online: false, last_seen_at: null }), mk(3, { state: 'pending', company_id: null, company_name: null, unit: null, profile_id: null, profile_name: null, online: false }), mk(4, { state: 'revoked', online: false })];
   let remoteTemplate = null;
+  const mesh = { base_url: null, domain: '', user_view: null, user_control: null, token_minutes: 5, embed: false, key: null };
+  const meshState = () => ({ base_url: mesh.base_url, domain: mesh.domain, user_view: mesh.user_view, user_control: mesh.user_control, token_minutes: mesh.token_minutes, embed: mesh.embed, key_configured: Boolean(mesh.key), key_fingerprint: mesh.key ? 'ab12cd34' : null });
   let invites = []; let win = { open: false, open_until: null, remaining: 0 };
   const calls = [];
   const counts = () => ({ all: agents.length, pending: agents.filter((a) => a.state === 'pending').length, unlinked: agents.filter((a) => !a.company_id).length, online: agents.filter((a) => a.online).length, offline: agents.filter((a) => a.state === 'approved' && !a.online).length, suspended: agents.filter((a) => a.state === 'suspended').length, revoked: agents.filter((a) => a.state === 'revoked').length });
@@ -98,6 +100,11 @@ try {
     if (match && m === 'GET') { const a = agents.find((x) => x.id === match[1]); return json({ ...a, overrides: {}, effective_config: a.state === 'approved' ? { ping_interval: 10 } : null, events: [{ id: 1, kind: 'enrolled', created_at: new Date().toISOString() }] }); }
     if (p === '/invites' && m === 'GET') return json({ invites });
     if (p === '/invites' && m === 'POST') { invites = [{ id: uid(700), label: null, company_name: companies.find((c) => c.id === body.company_id).name, unit: body.unit, max_uses: body.max_uses, uses: 0, auto_approve: body.auto_approve, expires_at: new Date(Date.now() + 3600e3).toISOString(), status: 'active' }]; return json({ id: uid(700), token: 'fpmi_SYNTHETIC_TOKEN_ONCE', expires_at: invites[0].expires_at }, 201); }
+    if (p === '/mesh-settings' && m === 'GET') return json(meshState());
+    if (p === '/mesh-settings' && m === 'PUT') { Object.assign(mesh, Object.fromEntries(Object.entries(body).filter(([k]) => ['base_url', 'domain', 'user_view', 'user_control', 'token_minutes', 'embed'].includes(k)).map(([k, v]) => [k, v === '' ? null : v]))); if (body.login_key) mesh.key = body.login_key; if (body.clear_key) mesh.key = null; return json(meshState()); }
+    if (p === '/mesh-settings/test' && m === 'POST') return json({ ok: true, status: 200, ms: 42 });
+    const meshNodeRoute = p.match(/^\/agents\/([^/]+)\/mesh-node$/);
+    if (meshNodeRoute && m === 'PUT') { const a = agents.find((x) => x.id === meshNodeRoute[1]); a.mesh_node_id = body.mesh_node_id || null; return json({ ...a, overrides: {}, effective_config: null, events: [] }); }
     if (p === '/remote-settings' && m === 'GET') return json({ url_template: remoteTemplate });
     if (p === '/remote-settings' && m === 'PUT') { if (!/^https:\/\/[^/ {}]+\.[^/ {}]+\/[^ ]*\{id\}[^ ]*$/.test(body.url_template || 'https://a.b/{id}')) return json({ code: 'MONITOR_REMOTE_TEMPLATE_INVALID', error: 'Modelo de URL inválido.' }, 400); remoteTemplate = body.url_template || null; return json({ url_template: remoteTemplate }); }
     const remoteRoute = p.match(/^\/agents\/([^/]+)\/remote$/);
@@ -223,17 +230,52 @@ try {
   assert.equal(calls.filter((c) => c.method === 'PUT' && c.path === '/api/monitor/remote-settings').length, 0, 'an unsafe template never reaches the server');
   await tplInput.fill('https://acesso.exemplo.com/connect/{id}'); await page.getByRole('button', { name: 'Salvar modelo' }).click();
   await page.getByRole('status').filter({ hasText: 'Modelo salvo.' }).waitFor();
+  // MeshCentral settings: client checks first, the key is write-only and never comes back
+  const KEY = 'ab'.repeat(80);
+  const meshCard = page.getByRole('region', { name: 'MeshCentral' });
+  await meshCard.getByLabel('Endereço do MeshCentral (https)').fill('http://acesso.exemplo.com'); await meshCard.getByRole('button', { name: 'Salvar', exact: true }).click();
+  await meshCard.getByText(/Endereço inválido/).waitFor();
+  await meshCard.getByLabel('Endereço do MeshCentral (https)').fill('https://10.0.0.5'); await meshCard.getByRole('button', { name: 'Salvar', exact: true }).click();
+  await meshCard.getByText(/Endereço inválido/).waitFor();
+  await meshCard.getByLabel('Endereço do MeshCentral (https)').fill('https://acesso.exemplo.com');
+  await meshCard.getByLabel(/Chave de token/).fill('curta'); await meshCard.getByRole('button', { name: 'Salvar', exact: true }).click();
+  await meshCard.getByText(/Chave inválida/).waitFor();
+  assert.equal(calls.filter((c) => c.method === 'PUT' && c.path === '/api/monitor/mesh-settings').length, 0, 'invalid values never reach the server');
+  await meshCard.getByLabel(/Chave de token/).fill(KEY);
+  await meshCard.getByLabel(/só para ver a tela/).fill('visualizador'); await meshCard.getByLabel(/com controle total/).fill('tecnico');
+  await meshCard.getByRole('button', { name: 'Salvar', exact: true }).click();
+  await meshCard.getByRole('status').filter({ hasText: 'Configuração do MeshCentral salva.' }).waitFor();
+  const meshPut = calls.find((c) => c.method === 'PUT' && c.path === '/api/monitor/mesh-settings');
+  assert.deepEqual({ ...meshPut.body, login_key: meshPut.body.login_key === KEY ? 'KEY' : 'wrong' }, { base_url: 'https://acesso.exemplo.com', domain: '', user_view: 'visualizador', user_control: 'tecnico', token_minutes: 5, embed: false, login_key: 'KEY' });
+  assert.equal(await meshCard.getByLabel(/Chave de token/).inputValue(), '', 'the key field is emptied after saving');
+  assert.equal((await page.content()).includes(KEY), false, 'the key is nowhere in the page after saving');
+  assert.match(await meshCard.getByLabel(/Chave de token/).getAttribute('placeholder'), /Configurada \(impressão ab12cd34\)/);
+  await meshCard.getByRole('button', { name: 'Testar conexão' }).click();
+  await meshCard.getByText(/O MeshCentral respondeu \(42 ms\)/).waitFor();
+  await meshCard.getByRole('button', { name: 'Remover a chave' }).click();
+  await meshCard.getByRole('status').filter({ hasText: 'Configuração do MeshCentral salva.' }).waitFor();
+  assert.ok(calls.some((c) => c.method === 'PUT' && c.path === '/api/monitor/mesh-settings' && c.body.clear_key === true), 'removing the key is explicit');
+  await meshCard.getByLabel(/Chave de token/).waitFor();
+  assert.match(await meshCard.getByLabel(/Chave de token/).getAttribute('placeholder'), /Cole a chave/);
   await page.getByRole('tab', { name: 'Agentes' }).click();
   await page.getByRole('button', { name: 'Detalhes de PC-2' }).click();
   await dialog.getByRole('heading', { name: 'Acesso remoto' }).waitFor();
   assert.equal(await dialog.getByRole('link', { name: /Abrir no RustDesk/ }).count(), 0, 'no ID, no links');
-  await dialog.getByLabel('ID na ferramenta de acesso remoto').fill('../etc'); await dialog.getByRole('button', { name: 'Salvar ID' }).click();
+  await dialog.getByLabel('ID na ferramenta de acesso remoto').fill('../etc'); await dialog.getByRole('button', { name: 'Salvar ID', exact: true }).click();
   await dialog.getByText(/ID inválido/).waitFor();
   assert.equal(calls.filter((c) => c.method === 'PUT' && c.path.endsWith('/remote')).length, 0, 'an invalid ID never reaches the server');
-  await dialog.getByLabel('ID na ferramenta de acesso remoto').fill('123 456 789'); await dialog.getByRole('button', { name: 'Salvar ID' }).click();
+  await dialog.getByLabel('ID na ferramenta de acesso remoto').fill('123 456 789'); await dialog.getByRole('button', { name: 'Salvar ID', exact: true }).click();
   await dialog.getByRole('link', { name: /Abrir no RustDesk/ }).waitFor();
   assert.deepEqual(calls.find((c) => c.method === 'PUT' && c.path.endsWith('/remote')).body, { remote_id: '123456789' }, 'spaces are removed before sending');
   assert.equal(await dialog.getByRole('link', { name: /Abrir no RustDesk/ }).getAttribute('href'), 'rustdesk://connection/new/123456789');
+  const NODE = 'node//' + 'Zy9$@abc'.repeat(8);
+  await dialog.getByLabel('ID do dispositivo no MeshCentral').fill('node//curto'); await dialog.getByRole('button', { name: 'Salvar ID do MeshCentral' }).click();
+  await dialog.getByText(/ID inválido: ele começa com node/).waitFor();
+  assert.equal(calls.filter((c) => c.method === 'PUT' && c.path.endsWith('/mesh-node')).length, 0, 'an invalid node ID never reaches the server');
+  await dialog.getByLabel('ID do dispositivo no MeshCentral').fill(NODE); await dialog.getByRole('button', { name: 'Salvar ID do MeshCentral' }).click();
+  await dialog.getByRole('button', { name: 'Salvar ID do MeshCentral' }).waitFor({ state: 'visible' });
+  assert.deepEqual(calls.find((c) => c.method === 'PUT' && c.path.endsWith('/mesh-node')).body, { mesh_node_id: NODE });
+  assert.equal(await dialog.getByLabel('ID do dispositivo no MeshCentral').inputValue(), NODE, 'the saved ID is shown again');
   const web = dialog.getByRole('link', { name: /Abrir no navegador/ });
   assert.equal(await web.getAttribute('href'), 'https://acesso.exemplo.com/connect/123456789');
   assert.equal(await web.getAttribute('rel'), 'noopener noreferrer'); assert.equal(await web.getAttribute('target'), '_blank');
@@ -260,7 +302,7 @@ try {
   await dialog.getByRole('button', { name: 'Salvar' }).click(); await dialog.getByText('JSON inválido.').waitFor();
   assert.equal(calls.filter((c) => c.method === 'POST' && c.path === '/api/monitor/profiles').length, 1, 'invalid JSON never reaches the server');
   assert.deepEqual(errors, []);
-  console.log(JSON.stringify({ monitoring: 'PASS', list: 'filters + search + counts', approve: 'company required', detail: 'two-step revoke', companies: 'own registry + link + dashboard', remote: 'ID + links, unsafe values never sent', telemetry: 'gauges, charts, periods, empty state, dark contrast, phone', enrollment: 'window + links', profiles: 'builtin read-only, JSON validated' }));
+  console.log(JSON.stringify({ monitoring: 'PASS', list: 'filters + search + counts', approve: 'company required', detail: 'two-step revoke', companies: 'own registry + link + dashboard', remote: 'ID + links, unsafe values never sent', mesh: 'settings (write-only key) + node id', telemetry: 'gauges, charts, periods, empty state, dark contrast, phone', enrollment: 'window + links', profiles: 'builtin read-only, JSON validated' }));
 } finally {
   await browser?.close(); await vite.close();
 }

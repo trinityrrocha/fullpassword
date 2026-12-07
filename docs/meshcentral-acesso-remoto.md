@@ -120,6 +120,37 @@ Cada fase é uma PR própria, com testes e documentação.
 
 Fora do escopo por enquanto: sincronização automática da lista de dispositivos, status "online" do MeshCentral no painel e link compartilhável por empresa.
 
+## Resultados do laboratório local (sandbox)
+
+Um primeiro laboratório rodou no ambiente de desenvolvimento, **sem Windows e sem interface gráfica**, com o MeshCentral **1.3.2** (Apache-2.0) instalado por `npm`, em `localhost`, e um agente Linux real conectado a ele. Ele não substitui o laboratório com Windows e navegadores reais, mas já respondeu os pontos de maior risco. O código de leitura do MeshCentral citado vem do próprio pacote instalado.
+
+| Ponto | Resultado |
+|---|---|
+| **Formato do token de login** (T3) | O parâmetro `?login=` lê um cookie cifrado com AES-256-GCM, chave de 80 bytes (usa os primeiros 32), `iv(12) + tag(16) + dados`, em base64 com `+` trocado por `@` e `/` por `$`. Conteúdo: `{a:3, u:"user/<domínio>/<usuário em minúsculas>", expire:<minutos>, once:<aleatório>, time:<segundos>}`. O campo `expire` encurta a validade e `once` torna o token de **uso único**. |
+| **Token gerado pelo código do FullPassword** | Aceito pelo MeshCentral real (entra logado). Recusados: token reutilizado, expirado, adulterado, de outro domínio e de usuário inexistente. |
+| **Chave** | É a `loginCookieEncryptionKey` da configuração (`settings`), 160 caracteres hexadecimais. Foi fixada no `config.json` do laboratório, que é como o FullPassword passa a conhecê-la. |
+| **Iframe: cabeçalhos** (T2) | Com `allowedFramingOrigins` (lista de origens, melhor que `allowFraming: true`) o MeshCentral não envia `X-Frame-Options` e envia `Content-Security-Policy: frame-ancestors 'self' <origem do painel>`. |
+| **Iframe num navegador real (Chromium)** | **Mesmo site** (`localhost` dentro de `localhost`): o MeshCentral abre logado ("Welcome ..."), sem tela de login. **Outro site** (`127.0.0.1` dentro de `localhost`): falha com "Invalid origin". O cookie de sessão é `SameSite=Lax; Secure; HttpOnly`, então o MeshCentral precisa ficar no **mesmo domínio** do painel (subdomínio). |
+| **A política de conteúdo do painel** | Com `default-src 'self'` e sem `frame-src` (como o `docker/nginx.conf` atual) o iframe é **bloqueado** pelo navegador. Liberar o endereço do MeshCentral em `frame-src` resolve. |
+| **ID do dispositivo** (T5) | Um agente Linux real conectou e o ID veio como `node//` + 64 caracteres entre letras, números, `@` e `$`. O ID do grupo tem o mesmo formato com `mesh//`. O campo de ID da PR 73 não aceita `@` e `$`, por isso há um campo próprio. |
+| **Separação entre clientes** (T4, parcial) | Um usuário que só pertence a um grupo vê **0** dispositivos; depois de ser adicionado ao grupo do dispositivo, vê **1**. Testado com `meshctrl`. A separação por **domínio** e as permissões finas (só ver a tela, sem terminal, sem arquivos) ainda precisam do laboratório real. |
+
+**Ainda sem resposta** (precisa do laboratório com Windows e navegadores): o desktop remoto em si (o agente do laboratório não tinha tela), Firefox e Safari, a licença do agente (**MeshAgent**), o instalador pré-configurado por grupo e a instalação silenciosa, o aviso ao usuário final, a gravação de sessão, a carga e a versão exata dos advisories.
+
+## Operação: o que precisa ser configurado
+
+**No MeshCentral** (`config.json`, seção `settings`; os nomes aceitam maiúsculas e minúsculas):
+- `loginCookieEncryptionKey`: 160 caracteres hexadecimais gerados por você (por exemplo `openssl rand -hex 80`). É a mesma chave que vai no FullPassword, e **quem a tem personifica qualquer usuário do MeshCentral**.
+- `allowedFramingOrigins`: `["https://pw.seudominio.com"]`, a origem do FullPassword.
+- No domínio, desligue o cadastro público de contas (`newAccounts: false`).
+- Mantenha o servidor **no mesmo domínio** do FullPassword, por exemplo `acesso.seudominio.com`.
+
+**No nginx do FullPassword** (`docker/nginx.conf`), para o embute funcionar: a política de conteúdo precisa de `frame-src 'self' https://acesso.seudominio.com;`. Sem isso o navegador bloqueia o iframe. Essa linha é uma alteração de implantação sua (o arquivo não é atualizado pelo atualizador de imagens). Enquanto não for feita, o painel funciona abrindo o MeshCentral em **nova aba**.
+
+**No FullPassword** (Monitoramento > Empresas > MeshCentral): endereço, chave, os dois usuários do MeshCentral (um só para ver a tela, outro com controle total), o domínio e a validade do token. Alterar isso pede a sua senha de novo. A chave nunca é exibida depois de salva.
+
+**Por dispositivo**: no detalhe do equipamento, o ID do dispositivo no MeshCentral (`node//...`), que aparece na listagem do MeshCentral.
+
 ## Registro de resultados
 
 | Teste | Versão do MeshCentral | Resultado (ok, falhou, parcial) | Observações (sem segredos) |

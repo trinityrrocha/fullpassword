@@ -83,7 +83,7 @@ export default function AgentDetail({ agentId, companies, profiles, onClose, onC
               : <p className="text-sm text-slate-600 dark:text-slate-300">As leituras começam depois que o equipamento é aprovado.</p>}
           </section>
 
-          {managed && <RemoteAccess key={agent.remote_id || 'none'} agent={agent} onSaved={async () => { onChanged(); await load(); }} />}
+          {managed && <RemoteAccess key={`${agent.remote_id || ''}|${agent.mesh_node_id || ''}`} agent={agent} onSaved={async () => { onChanged(); await load(); }} />}
 
           {agent.state === 'pending' && (
             <div className="flex gap-2">
