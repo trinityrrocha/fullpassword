@@ -29,6 +29,11 @@ const createAdminRouter = ({ guards = [verifyToken, requireModuleEnabled('monito
   router.put('/agents/:id/overrides', uuidParam, controller.setOverrides);
   router.delete('/agents/:id', uuidParam, controller.removeAgent);
 
+  router.get('/companies', controller.listCompanies);
+  router.post('/companies', controller.createCompany);
+  router.put('/companies/:id', uuidParam, controller.updateCompany);
+  router.delete('/companies/:id', uuidParam, controller.removeCompany);
+
   router.get('/invites', controller.listInvites);
   router.post('/invites', controller.createInvite);
   router.delete('/invites/:id', uuidParam, controller.revokeInvite);

@@ -10,13 +10,13 @@ const APPLY_LABELS = { waiting: 'Aguardando o agente', applying: 'Aplicando', ap
 const Field = ({ label, children }) => <div><dt className="text-xs text-slate-500">{label}</dt><dd className="text-sm text-slate-900 dark:text-slate-100">{children || '—'}</dd></div>;
 
 // Everything about one agent: summary, desired-vs-applied configuration, history and the actions allowed in its current state.
-export default function AgentDetail({ agentId, clients, profiles, onClose, onChanged, onApprove }) {
+export default function AgentDetail({ agentId, companies, profiles, onClose, onChanged, onApprove }) {
   const [agent, setAgent] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState('');
   const [name, setName] = useState('');
-  const [clientId, setClientId] = useState('');
+  const [companyId, setCompanyId] = useState('');
   const [unit, setUnit] = useState('');
   const [profileId, setProfileId] = useState('');
   const [overridesText, setOverridesText] = useState('');
@@ -25,11 +25,11 @@ export default function AgentDetail({ agentId, clients, profiles, onClose, onCha
   const load = useCallback(async () => {
     try {
       const data = await getMonitorAgent(agentId);
-      setAgent(data); setName(data.display_name || ''); setClientId(data.client_id || ''); setUnit(data.unit || ''); setProfileId(data.profile_id || '');
+      setAgent(data); setName(data.display_name || ''); setCompanyId(data.company_id || ''); setUnit(data.unit || ''); setProfileId(data.profile_id || '');
       setOverridesText(formatSettingsJson(data.overrides)); setError('');
     } catch (e) { setError(describeError(e, 'Não foi possível carregar o equipamento.')); }
   }, [agentId]);
-  useEffect(() => { let cancelled = false; getMonitorAgent(agentId).then((data) => { if (cancelled) return; setAgent(data); setName(data.display_name || ''); setClientId(data.client_id || ''); setUnit(data.unit || ''); setProfileId(data.profile_id || ''); setOverridesText(formatSettingsJson(data.overrides)); }).catch((e) => { if (!cancelled) setError(describeError(e, 'Não foi possível carregar o equipamento.')); }); return () => { cancelled = true; }; }, [agentId]);
+  useEffect(() => { let cancelled = false; getMonitorAgent(agentId).then((data) => { if (cancelled) return; setAgent(data); setName(data.display_name || ''); setCompanyId(data.company_id || ''); setUnit(data.unit || ''); setProfileId(data.profile_id || ''); setOverridesText(formatSettingsJson(data.overrides)); }).catch((e) => { if (!cancelled) setError(describeError(e, 'Não foi possível carregar o equipamento.')); }); return () => { cancelled = true; }; }, [agentId]);
 
   const run = async (fn, done) => {
     setBusy(true); setError(''); setNotice('');
@@ -61,7 +61,7 @@ export default function AgentDetail({ agentId, clients, profiles, onClose, onCha
               <Field label="Hostname">{agent.hostname}</Field>
               <Field label="Sistema">{[agent.os, agent.os_version].filter(Boolean).join(' ')}</Field>
               <Field label="Versão do agente">{agent.agent_version}</Field>
-              <Field label="Cliente">{agent.client_name}</Field>
+              <Field label="Empresa">{agent.company_name}</Field>
               <Field label="Unidade">{agent.unit}</Field>
               <Field label="Perfil">{agent.profile_name}</Field>
               <Field label="IPs locais">{(agent.local_ips || []).join(', ')}</Field>
@@ -94,14 +94,14 @@ export default function AgentDetail({ agentId, clients, profiles, onClose, onCha
                 <button type="button" className={secondaryButton} disabled={busy || !name.trim()} onClick={() => run(() => renameMonitorAgent(agent.id, name), 'Nome salvo.')}>Salvar nome</button>
               </div>
               <div className="flex flex-wrap items-end gap-2">
-                <label className="text-sm">Cliente
-                  <select value={clientId} onChange={(e) => setClientId(e.target.value)} className={`${fieldClass} mt-1 block w-56`}>
+                <label className="text-sm">Empresa
+                  <select value={companyId} onChange={(e) => setCompanyId(e.target.value)} className={`${fieldClass} mt-1 block w-56`}>
                     <option value="">Sem vínculo</option>
-                    {clients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                    {companies.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
                   </select>
                 </label>
                 <label className="text-sm">Unidade<input value={unit} onChange={(e) => setUnit(e.target.value)} maxLength={120} className={`${fieldClass} mt-1 block w-48`} /></label>
-                <button type="button" className={secondaryButton} disabled={busy} onClick={() => run(() => linkMonitorAgent(agent.id, { client_id: clientId || null, unit: unit.trim() || null }), 'Vínculo salvo.')}>Salvar vínculo</button>
+                <button type="button" className={secondaryButton} disabled={busy} onClick={() => run(() => linkMonitorAgent(agent.id, { company_id: companyId || null, unit: unit.trim() || null }), 'Vínculo salvo.')}>Salvar vínculo</button>
               </div>
               <div className="flex flex-wrap items-end gap-2">
                 <label className="text-sm">Perfil

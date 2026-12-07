@@ -16,7 +16,7 @@ const agentCrypto = require('../src/services/monitorAgentCrypto');
 const { validateSettings, effectiveSettings, DEFAULTS } = require('../src/services/monitorProfiles');
 
 const id = (n) => `00000000-0000-0000-0000-${String(n).padStart(12, '0')}`;
-const ADMIN = id(1); const CLIENT_A = id(10); const CLIENT_B = id(11);
+const ADMIN = id(1); const COMPANY_A = id(10); const COMPANY_B = id(11);
 const code = (c, status) => (e) => e instanceof MonitorError && e.code === c && (status === undefined || e.statusCode === status);
 
 // A stand-in for the real agent: owns an Ed25519 key and signs requests exactly like the contract says.
@@ -39,7 +39,7 @@ async function run() {
   await pg.exec(read('database/migrations/49_monitor_agents.sql')); // idempotent: init.sql already created everything
   await pg.exec(read('database/migrations/49_monitor_agents.sql'));
   await pg.query(`INSERT INTO users(id,name,email,hash_senha_login,wrapped_key,crypto_salt,role,is_super_admin,is_active) VALUES ($1,'Admin','admin@example.invalid','H','W','S','admin',true,true)`, [ADMIN]);
-  await pg.query("INSERT INTO clients (id, name) VALUES ($1, 'Empresa A'), ($2, 'Empresa B')", [CLIENT_A, CLIENT_B]);
+  await pg.query("INSERT INTO monitor_companies (id, name, responsible) VALUES ($1, 'Empresa A', 'Ana'), ($2, 'Empresa B', 'Bruno')", [COMPANY_A, COMPANY_B]);
   let clock = Date.UTC(2026, 11, 7, 12, 0, 0);
   const service = createService({ queryable: pg, now: () => clock });
   const now = () => clock;
@@ -140,13 +140,13 @@ async function run() {
 
   // --- Approval and configuration
   assert.deepEqual((await service.listAgents({ filter: 'pending' })).agents.map((a) => a.state), ['pending', 'pending', 'pending']);
-  await assert.rejects(service.approve(good.id, { client_id: id(404) }, ADMIN), code('MONITOR_CLIENT_NOT_FOUND', 404));
+  await assert.rejects(service.approve(good.id, { company_id: id(404) }, ADMIN), code('MONITOR_COMPANY_NOT_FOUND', 404));
   const profiles = await service.listProfiles();
   assert.deepEqual(profiles.filter((p) => p.builtin).map((p) => p.name).sort(), ['Crítico', 'Econômico', 'Padrão']);
   const economico = profiles.find((p) => p.slug === 'economico'); const critico = profiles.find((p) => p.slug === 'critico');
   assert.equal(economico.settings.ping_interval, 60); assert.equal(critico.settings.heartbeat_interval, 15);
-  const approved = await service.approve(good.id, { display_name: 'Servidor Financeiro', client_id: CLIENT_A, unit: 'Matriz', profile_id: economico.id }, ADMIN);
-  assert.equal(approved.state, 'approved'); assert.equal(approved.config_revision, 1); assert.equal(approved.client_name, 'Empresa A'); assert.equal(approved.profile_name, 'Econômico');
+  const approved = await service.approve(good.id, { display_name: 'Servidor Financeiro', company_id: COMPANY_A, unit: 'Matriz', profile_id: economico.id }, ADMIN);
+  assert.equal(approved.state, 'approved'); assert.equal(approved.config_revision, 1); assert.equal(approved.company_name, 'Empresa A'); assert.equal(approved.profile_name, 'Econômico');
   await assert.rejects(service.approve(good.id, {}, ADMIN), code('MONITOR_AGENT_STATE', 409), 'already decided');
   const first = await hb(good);
   assert.equal(first.state, 'approved'); assert.equal(first.desired_revision, 1);
@@ -187,13 +187,13 @@ async function run() {
   assert.equal((await pg.query('SELECT COUNT(*)::int AS n FROM monitor_agents WHERE key_fingerprint = $1', [agentCrypto.parsePublicKey(good.publicKey).fingerprint])).rows[0].n, 1, 'no duplicate device after an IP/hostname change');
 
   // --- Transfer between customers keeps the past with the old one
-  const before = (await service.getAgent(good.id)).events.filter((e) => e.client_id === CLIENT_A).length;
-  detail = await service.link(good.id, { client_id: CLIENT_B, unit: 'Filial' }, ADMIN);
-  assert.equal(detail.client_id, CLIENT_B);
+  const before = (await service.getAgent(good.id)).events.filter((e) => e.company_id === COMPANY_A).length;
+  detail = await service.link(good.id, { company_id: COMPANY_B, unit: 'Filial' }, ADMIN);
+  assert.equal(detail.company_id, COMPANY_B);
   const transfer = detail.events.find((e) => e.kind === 'transferred');
-  assert.equal(transfer.client_id, CLIENT_B); assert.equal(transfer.detail.from_client, CLIENT_A); assert.equal(transfer.detail.to_client, CLIENT_B);
-  assert.equal(detail.events.filter((e) => e.client_id === CLIENT_A).length, before, 'earlier history still belongs to the first customer');
-  await service.link(good.id, { client_id: CLIENT_A, unit: 'Matriz' }, ADMIN);
+  assert.equal(transfer.company_id, COMPANY_B); assert.equal(transfer.detail.from_company, COMPANY_A); assert.equal(transfer.detail.to_company, COMPANY_B);
+  assert.equal(detail.events.filter((e) => e.company_id === COMPANY_A).length, before, 'earlier history still belongs to the first companyer');
+  await service.link(good.id, { company_id: COMPANY_A, unit: 'Matriz' }, ADMIN);
 
   // --- Suspended and revoked agents
   await service.suspend(good.id, ADMIN);
@@ -209,7 +209,7 @@ async function run() {
 
   // --- Clone detection: the same identity on two machines
   const { agent: original } = await enrolNew((await service.createInvite({}, ADMIN)).token, 'CLONE-ME');
-  await service.approve(original.id, { client_id: CLIENT_A }, ADMIN);
+  await service.approve(original.id, { company_id: COMPANY_A }, ADMIN);
   await hb(original); await hb(original);
   const clone = { ...original, seq: 0 }; clone.sign = original.sign; // same key, its own counter
   const replayed = await (async () => { clone.seq += 1; const s = original.sign(now, { body: { seq: clone.seq, boot_id: 'other', hostname: 'CLONE' } }); const row = await service.authenticate(s); return service.heartbeat(row, s.body, {}); })();
@@ -256,6 +256,83 @@ async function run() {
   assert.equal((await service.listAgents({ filter: 'revoked' })).total, 2);
   assert.equal((await service.listAgents({ filter: 'pending' })).total, 0);
   await assert.rejects(service.removeAgent(original.id), code('MONITOR_AGENT_STATE', 409), 'an active agent is revoked before it is removed');
+
+
+  // --- Companies (own to the module) and install links
+  await pg.query("DELETE FROM monitor_agents");
+  const created = await service.createCompany({ name: '  Padaria Central  ', responsible: 'Dona Rita' });
+  assert.equal(created.name, 'Padaria Central'); assert.equal(created.responsible, 'Dona Rita'); assert.equal(created.agents, 0);
+  await assert.rejects(service.createCompany({ name: 'padaria central' }), code('MONITOR_COMPANY_EXISTS', 409), 'names are unique, ignoring case');
+  await assert.rejects(service.createCompany({ name: '   ' }), code('MONITOR_FIELD_REQUIRED'));
+  await assert.rejects(service.updateCompany(created.id, { name: 'Empresa A' }), code('MONITOR_COMPANY_EXISTS', 409));
+  assert.equal((await service.updateCompany(created.id, { name: 'Padaria Central', responsible: 'Rita Souza' })).responsible, 'Rita Souza');
+  await assert.rejects(service.updateCompany(id(777), { name: 'X' }), code('MONITOR_COMPANY_NOT_FOUND', 404));
+  assert.ok((await service.listCompanies()).some((c) => c.name === 'Empresa B' && c.responsible === 'Bruno'));
+
+  await assert.rejects(service.createInvite({ company_id: id(777) }, ADMIN), code('MONITOR_COMPANY_NOT_FOUND', 404));
+  await assert.rejects(service.createInvite({ auto_approve: true }, ADMIN), code('MONITOR_INVITE_COMPANY'), 'automatic approval needs a company');
+  await assert.rejects(service.createInvite({ unit: 'Loja 1' }, ADMIN), code('MONITOR_INVITE_COMPANY'));
+  await assert.rejects(service.createInvite({ company_id: created.id, max_uses: 0 }, ADMIN), code('MONITOR_INVITE_USES'));
+  await assert.rejects(service.createInvite({ company_id: created.id, max_uses: 101 }, ADMIN), code('MONITOR_INVITE_USES'));
+  await assert.rejects(service.createInvite({ company_id: created.id, auto_approve: 'yes' }, ADMIN), code('MONITOR_FIELD_INVALID'));
+  const padrao = (await service.listProfiles()).find((p) => p.slug === 'padrao');
+  const shareLink = await service.createInvite({ label: 'Link da padaria', company_id: created.id, unit: 'Loja 1', profile_id: padrao.id, max_uses: 2, ttl_minutes: 60 * 24 * 30 }, ADMIN);
+  assert.ok(!JSON.stringify(await pg.query('SELECT * FROM monitor_enrollment_invites')).includes(shareLink.token), 'the link token is stored only as a hash');
+
+  // The public page learns only what the person installing needs; never ids, the responsible or the profile.
+  const info = await service.installInfo(shareLink.token);
+  assert.deepEqual(Object.keys(info).sort(), ['company_name', 'expires_at', 'unit', 'uses_left']);
+  assert.equal(info.company_name, 'Padaria Central'); assert.equal(info.unit, 'Loja 1'); assert.equal(info.uses_left, 2);
+  assert.ok(!JSON.stringify(info).includes('Rita') && !JSON.stringify(info).includes(created.id) && !JSON.stringify(info).includes(padrao.id));
+  for (const bad of [undefined, null, '', 'fpmi_short', 'x'.repeat(48), agentCrypto.generateInviteToken()]) await assert.rejects(service.installInfo(bad), code('MONITOR_INVITE_INVALID', 404), 'unknown or malformed tokens look alike');
+
+  // One link, two machines: both arrive linked and pending, then it is exhausted.
+  const caixa1 = await enrolNew(shareLink.token, 'CAIXA-1');
+  assert.equal(caixa1.result.state, 'pending');
+  let linked = await service.getAgent(caixa1.agent.id);
+  assert.equal(linked.company_id, created.id); assert.equal(linked.company_name, 'Padaria Central'); assert.equal(linked.unit, 'Loja 1'); assert.equal(linked.profile_id, padrao.id); assert.equal(linked.state, 'pending');
+  assert.equal((await service.installInfo(shareLink.token)).uses_left, 1);
+  const caixa2 = await enrolNew(shareLink.token, 'CAIXA-2');
+  assert.equal(caixa2.result.state, 'pending');
+  await assert.rejects(enrolNew(shareLink.token, 'CAIXA-3'), code('MONITOR_ENROLL_DENIED', 403), 'a shareLink stops at max_uses');
+  await assert.rejects(service.installInfo(shareLink.token), code('MONITOR_INVITE_INVALID', 404), 'an exhausted shareLink is not shown as valid');
+  assert.equal((await service.listInvites()).find((i) => i.id === shareLink.id).status, 'used');
+  assert.equal((await service.listInvites()).find((i) => i.id === shareLink.id).uses, 2);
+  // Approving keeps what the shareLink decided; the Super Admin may still change it.
+  let done = await service.approve(caixa1.agent.id, {}, ADMIN);
+  assert.equal(done.company_name, 'Padaria Central'); assert.equal(done.unit, 'Loja 1'); assert.equal(done.profile_id, padrao.id); assert.equal(done.state, 'approved');
+  done = await service.approve(caixa2.agent.id, { company_id: COMPANY_B, unit: 'Outra' }, ADMIN);
+  assert.equal(done.company_name, 'Empresa B'); assert.equal(done.unit, 'Outra');
+  await assert.rejects(service.removeCompany(created.id), code('MONITOR_COMPANY_IN_USE', 409), 'a company with machines is not removed');
+
+  // A revoked shareLink stops working at once, for the page and for enrolment.
+  const killed = await service.createInvite({ company_id: created.id, max_uses: 5 }, ADMIN);
+  await service.revokeInvite(killed.id);
+  await assert.rejects(service.installInfo(killed.token), code('MONITOR_INVITE_INVALID', 404));
+  await assert.rejects(enrolNew(killed.token), code('MONITOR_ENROLL_DENIED', 403));
+
+  // Automatic approval is opt-in per shareLink, recorded as automatic, and the machine gets its configuration.
+  const auto = await service.createInvite({ company_id: COMPANY_A, unit: 'Matriz', auto_approve: true, max_uses: 1 }, ADMIN);
+  const robot = await enrolNew(auto.token, 'AUTO-1');
+  assert.equal(robot.result.state, 'approved');
+  const robotDetail = await service.getAgent(robot.agent.id);
+  assert.equal(robotDetail.state, 'approved'); assert.equal(robotDetail.company_name, 'Empresa A'); assert.equal(robotDetail.config_revision, 1);
+  assert.ok(robotDetail.events.some((e) => e.kind === 'approved' && e.detail.auto === true && e.actor_id === null));
+  assert.equal((await hb(robot.agent)).state, 'approved');
+  const manual = await enrolNew((await service.createInvite({ company_id: COMPANY_A }, ADMIN)).token, 'MANUAL-1');
+  assert.equal(manual.result.state, 'pending', 'automatic approval is off unless the shareLink says so');
+  assert.equal((await service.createInvite({ company_id: COMPANY_A }, ADMIN)).id !== undefined, true);
+
+  // Deleting a company removes its links; a company without machines can go.
+  const empty = await service.createCompany({ name: 'Sem equipamentos' });
+  const emptyLink = await service.createInvite({ company_id: empty.id }, ADMIN);
+  await service.removeCompany(empty.id);
+  await assert.rejects(service.installInfo(emptyLink.token), code('MONITOR_INVITE_INVALID', 404), 'the links of a removed company are gone');
+  await assert.rejects(service.removeCompany(empty.id), code('MONITOR_COMPANY_NOT_FOUND', 404));
+  // A failed enrolment gives the use back
+  const keep = await service.createInvite({ company_id: COMPANY_A, max_uses: 2 }, ADMIN);
+  await assert.rejects(service.enroll({ invite: keep.token, public_key: makeAgent().publicKey, hostname: '' }), code('MONITOR_FIELD_REQUIRED'));
+  assert.equal((await service.installInfo(keep.token)).uses_left, 2, 'a refused enrolment does not use the link');
 
   // --- Flood guard
   await pg.query("DELETE FROM monitor_agents");

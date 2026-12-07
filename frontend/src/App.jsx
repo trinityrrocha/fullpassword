@@ -4,6 +4,7 @@ import ReauthDialog from './components/ReauthDialog';
 
 // Páginas (serão criadas nos próximos passos)
 import Login from './pages/Login';
+import InstallAgent from './pages/InstallAgent';
 import ForgotPassword from './pages/ForgotPassword';
 import ResetPassword from './pages/ResetPassword';
 import ClientsList from './pages/ClientsList';
@@ -54,6 +55,7 @@ function App() {
       <ReauthDialog />
       <Routes>
         <Route path="/login" element={<Login />} errorElement={<RouteErrorFallback />} />
+        <Route path="/instalar-agente" element={<InstallAgent />} errorElement={<RouteErrorFallback />} />
         <Route path="/forgot-password" element={<ForgotPassword />} errorElement={<RouteErrorFallback />} />
         <Route path="/reset-password" element={<ResetPassword />} errorElement={<RouteErrorFallback />} />
         

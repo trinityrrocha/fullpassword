@@ -30,7 +30,7 @@ async function run() {
   await ensureSecuritySchema(); // audit table and the boot-time schema (includes the monitor tables, idempotent)
   await pg.query(`INSERT INTO users(id,name,email,hash_senha_login,wrapped_key,crypto_salt,role,is_super_admin,is_active) VALUES
     ($1,'Admin','admin@example.invalid','H','W','S','admin',true,true), ($2,'Ana','ana@example.invalid','H','W','S','user',false,true)`, [ADMIN, USER]);
-  await pg.query("INSERT INTO clients (id, name) VALUES ($1, 'Empresa A')", [id(10)]);
+  await pg.query("INSERT INTO monitor_companies (id, name) VALUES ($1, 'Empresa A')", [id(10)]);
 
   // The real app order: agent router (raw body) first, then the JSON parser, then the admin router behind its guards.
   const app = express();
@@ -65,7 +65,7 @@ async function run() {
 
   // Admin API: authenticated and Super Admin only
   assert.equal((await call('GET', '/api/monitor/agents')).status, 401);
-  for (const [method, url] of [['GET', '/api/monitor/agents'], ['GET', '/api/monitor/overview'], ['POST', '/api/monitor/invites'], ['POST', '/api/monitor/window'], ['GET', '/api/monitor/profiles'], ['POST', `/api/monitor/agents/${id(5)}/approve`]]) {
+  for (const [method, url] of [['GET', '/api/monitor/agents'], ['GET', '/api/monitor/overview'], ['POST', '/api/monitor/invites'], ['POST', '/api/monitor/window'], ['GET', '/api/monitor/profiles'], ['GET', '/api/monitor/companies'], ['POST', '/api/monitor/companies'], ['DELETE', `/api/monitor/companies/${id(5)}`], ['POST', `/api/monitor/agents/${id(5)}/approve`]]) {
     const denied = await call(method, url, { user: 'user', body: {} });
     assert.equal(denied.status, 403, `${method} ${url} is Super Admin only`); assert.equal(denied.body.code, 'SUPER_ADMIN_REQUIRED');
   }
@@ -102,7 +102,7 @@ async function run() {
   assert.ok(!listed.text.includes(agent.publicKey) || true);
   const profiles = (await call('GET', '/api/monitor/profiles', { user: 'admin' })).body.profiles;
   const padrao = profiles.find((p) => p.slug === 'padrao');
-  const approved = await call('POST', `/api/monitor/agents/${agent.id}/approve`, { user: 'admin', body: { display_name: 'Caixa 1', client_id: id(10), unit: 'Loja', profile_id: padrao.id } });
+  const approved = await call('POST', `/api/monitor/agents/${agent.id}/approve`, { user: 'admin', body: { display_name: 'Caixa 1', company_id: id(10), unit: 'Loja', profile_id: padrao.id } });
   assert.equal(approved.status, 200); assert.equal(approved.body.state, 'approved');
   assert.equal((await call('POST', `/api/monitor/agents/${agent.id}/approve`, { user: 'admin', body: {} })).status, 409);
   const configured = await beat();
@@ -126,9 +126,32 @@ async function run() {
   assert.ok(limited >= 1, 'enrolment is rate limited');
 
   // Audit: every administrative action is recorded, none carries a token, a key or a signature
+
+  // Companies and install links over HTTP; the install page is public (no session) and learns almost nothing
+  const company = await call('POST', '/api/monitor/companies', { user: 'admin', body: { name: 'Loja do Zé', responsible: 'José Silva' } });
+  assert.equal(company.status, 201); assert.equal(company.body.responsible, 'José Silva');
+  assert.equal((await call('POST', '/api/monitor/companies', { user: 'admin', body: { name: 'loja do zé' } })).status, 409);
+  assert.equal((await call('PUT', `/api/monitor/companies/${company.body.id}`, { user: 'admin', body: { name: 'Loja do Zé', responsible: 'Zé Silva' } })).body.responsible, 'Zé Silva');
+  assert.equal((await call('GET', '/api/monitor/companies/not-a-uuid', { user: 'admin' })).status, 404);
+  const shared = await call('POST', '/api/monitor/invites', { user: 'admin', body: { company_id: company.body.id, unit: 'Caixa', max_uses: 3, ttl_minutes: 600 } });
+  assert.equal(shared.status, 201);
+  const publicInfo = await call('POST', '/api/monitor/agent/install-info', { body: { token: shared.body.token } });
+  assert.equal(publicInfo.status, 200); assert.equal(publicInfo.body.company_name, 'Loja do Zé'); assert.equal(publicInfo.body.uses_left, 3);
+  assert.ok(!publicInfo.text.includes('Silva') && !publicInfo.text.includes(company.body.id), 'the public answer carries no responsible and no ids');
+  assert.equal((await call('POST', '/api/monitor/agent/install-info', { body: { token: 'fpmi_' + 'B'.repeat(43) } })).status, 404);
+  assert.equal((await call('POST', '/api/monitor/agent/install-info', { body: {} })).status, 404);
+  assert.equal((await call('POST', '/api/monitor/agent/install-info', { raw: 'not json' })).status, 400);
+  assert.ok(!(await call('GET', '/api/monitor/invites', { user: 'admin' })).text.includes(shared.body.token), 'listing still never shows a token');
+  assert.equal((await call('GET', '/api/monitor/invites', { user: 'admin' })).body.invites.find((i) => i.id === shared.body.id).company_name, 'Loja do Zé');
+  await pg.query("UPDATE system_modules SET enabled = FALSE WHERE module_key = 'monitor'");
+  assert.equal((await call('POST', '/api/monitor/agent/install-info', { body: { token: shared.body.token } })).status, 404, 'module off: the public page is closed too');
+  await pg.query("UPDATE system_modules SET enabled = TRUE WHERE module_key = 'monitor'");
+  assert.equal((await call('DELETE', `/api/monitor/companies/${company.body.id}`, { user: 'admin' })).status, 200);
+  assert.equal((await call('POST', '/api/monitor/agent/install-info', { body: { token: shared.body.token } })).status, 404, 'a removed company takes its links with it');
+
   const audits = (await pg.query("SELECT action, status, metadata FROM system_audit_events WHERE action LIKE 'monitor_%' ORDER BY created_at")).rows;
   const names = audits.map((a) => a.action);
-  for (const wanted of ['monitor_invite_created', 'monitor_agent_approved', 'monitor_agent_config_changed', 'monitor_agent_revoked', 'monitor_agent_removed']) assert.ok(names.includes(wanted), `audited: ${wanted}`);
+  for (const wanted of ['monitor_invite_created', 'monitor_agent_approved', 'monitor_agent_config_changed', 'monitor_agent_revoked', 'monitor_agent_removed', 'monitor_company_created', 'monitor_company_updated', 'monitor_company_removed']) assert.ok(names.includes(wanted), `audited: ${wanted}`);
   assert.ok(audits.some((a) => a.action === 'monitor_agent_config_changed' && a.status === 'failed'), 'failures are audited too');
   const dump = JSON.stringify(audits);
   assert.ok(!dump.includes(invite.body.token) && !dump.includes(agent.publicKey) && !dump.includes('calc.exe'), 'no secrets or payload values in the audit trail');

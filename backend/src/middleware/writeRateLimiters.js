@@ -131,6 +131,14 @@ const monitorEnrollLimiter = createWriteRateLimiter({
   message: 'Muitas tentativas de registro. Aguarde alguns minutos.'
 });
 // Heartbeats: per agent (several agents can share one office address), generous for a 10 s interval plus retries.
+// The public install page reads a link's company name. Tokens are 256-bit, so guessing is hopeless; this only bounds noise.
+const monitorInstallInfoLimiter = createWriteRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  limit: 60,
+  keyPrefix: 'monitor-install-info',
+  code: 'MONITOR_INSTALL_INFO_RATE_LIMITED',
+  message: 'Muitas consultas. Aguarde alguns minutos.'
+});
 const monitorAgentLimiter = createWriteRateLimiter({
   windowMs: 15 * 60 * 1000,
   limit: 400,
@@ -195,6 +203,7 @@ module.exports = {
   spfblActionLimiter,
   domainManagerLookupLimiter,
   monitorEnrollLimiter,
+  monitorInstallInfoLimiter,
   monitorAgentLimiter,
   passwordResetRequestIpLimiter,
   passwordResetRequestLimiter,
