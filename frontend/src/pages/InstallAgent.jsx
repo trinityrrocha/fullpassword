@@ -33,7 +33,7 @@ export default function InstallAgent() {
           <p>Empresa: <strong data-testid="install-company">{state.info.company_name || 'não informada'}</strong>{state.info.unit ? <> · Unidade: <strong>{state.info.unit}</strong></> : null}</p>
           <p className="text-sm text-slate-600">Link válido até {formatDateTime(state.info.expires_at)} · instalações restantes: {state.info.uses_left}</p>
           <ol className="list-decimal space-y-2 pl-5 text-sm">
-            <li>No computador Windows, abra o PowerShell como administrador, na pasta onde está o arquivo <code>fpagent.exe</code> fornecido por quem enviou este link.</li>
+            <li>No computador Windows, abra o PowerShell como administrador, na mesma pasta em que está o arquivo <code>fpagent.exe</code> (use <code>cd</code> para entrar nela; não execute de <code>C:\Windows\System32</code>). Quem enviou este link fornece o arquivo.</li>
             <li>Execute o comando abaixo. O equipamento é vinculado a esta empresa automaticamente.</li>
           </ol>
           <code data-testid="install-command" className="block break-all rounded bg-slate-100 p-2 text-xs">{command}</code>
