@@ -128,6 +128,18 @@ O `install` só diz "Registrado" quando o servidor **aceitou** o equipamento (um
 
 Ainda não há atualização automática. Para trocar o executável: `fpagent uninstall` (**sem** `-purge`), `fpagent install -server https://...` com o novo `fpagent.exe`. A identidade (chave e sequência) fica em `%ProgramData%\FullPassword\Agent`, então o equipamento continua o mesmo, sem convite novo e sem nova aprovação. A CI confere no Windows que a pasta de estado sobrevive à reinstalação sem `-purge` e some com `-purge`; que a identidade é relida da pasta é coberto pelos testes do armazenamento (DPAPI incluído) e do agente. A chave só nasce depois que o agente alcança o servidor pela primeira vez, para fixar a identidade da instalação.. A versão aparece no painel e na CI vem carimbada com o commit (`0.2.0+abc1234`).
 
+## Acesso remoto (integração)
+
+O FullPassword **não faz acesso remoto** e o agente continua sem executar nada que venha do servidor. O que existe é a ponte para uma ferramenta de acesso remoto que você já usa (RustDesk, CortenDesk, DWService ou outra):
+
+- **ID por equipamento** (`PUT /agents/:id/remote`, `monitor_agents.remote_id`): o ID do equipamento na ferramenta (3 a 64 letras, números, ponto, traço ou sublinhado; espaços são removidos, como em `123 456 789`). Vazio apaga. O histórico registra que o ID mudou, sem copiá-lo.
+- **Modelo de URL do navegador** (`GET/PUT /remote-settings`, `monitor_settings.remote_url_template`, em Empresas > Acesso remoto): um único `https` com `{id}` exatamente uma vez, sem usuário e senha, sem fragmento, sem espaços nem aspas. Vazio desliga o link do navegador. A forma do link depende da ferramenta: confira na documentação dela.
+- No detalhe do equipamento, **Abrir no RustDesk** (`rustdesk://connection/new/<id>`, que abre o cliente instalado no computador do técnico) e **Abrir no navegador** (o modelo com o ID, em nova aba, `noopener noreferrer`).
+
+Os links são montados no navegador a partir de valores que o servidor já validou e que o navegador valida de novo, então um valor guardado nunca vira script nem esquema estranho. O ID e o modelo **não** aparecem no painel da empresa nem em dados que um link compartilhado possa reaproveitar. Só o Super Admin altera, com auditoria (`monitor_agent_remote_changed`, `monitor_remote_settings_changed`, sem o ID nem a URL).
+
+**CortenDesk** (leitura pública do projeto, sem teste em ambiente real): console web para o servidor e os clientes RustDesk, licença **AGPL-3.0**, em PHP/Laravel com MySQL/MariaDB e Docker, com cliente web no navegador, links de compartilhamento e uma API REST de leitura de dispositivos (`GET /api/v1/devices`, com token de leitura). Foi mantido **fora** do FullPassword de propósito: rodar como serviço separado evita misturar a licença AGPL com o código MIT. Ainda não há integração automática (listar dispositivos pela API e casar com os equipamentos pelo nome); ela depende de confirmar o formato dos dados num ambiente real. O projeto é recente e de um único mantenedor visível, e a versão 2.0 está em beta.
+
 ## Fora desta etapa
 
 Notificação de pendentes (sino/e-mail), alertas e janelas de manutenção, link somente leitura por empresa, instalador MSI e assinatura do executável, atualização automática do agente e agente Linux. O ciclo do serviço (instalar, executar como LocalService, parar, remover) roda num executor Windows da CI; reinicialização do computador, instalação por MSI e queda de energia ainda precisam de teste em máquina real.

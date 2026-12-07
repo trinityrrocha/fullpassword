@@ -797,3 +797,10 @@ CREATE INDEX IF NOT EXISTS idx_monitor_samples_company ON monitor_samples(compan
 
 CREATE INDEX IF NOT EXISTS idx_monitor_samples_collected ON monitor_samples(collected_at);
 
+-- Migration 52
+-- Monitor Agent (migration 52): vínculo com uma ferramenta de acesso remoto (RustDesk, CortenDesk, DWService...).
+-- O FullPassword NÃO executa acesso remoto: só guarda o ID do equipamento na ferramenta e abre o link dela. Idempotente.
+ALTER TABLE monitor_agents ADD COLUMN IF NOT EXISTS remote_id VARCHAR(64);
+
+ALTER TABLE monitor_settings ADD COLUMN IF NOT EXISTS remote_url_template VARCHAR(300);
+

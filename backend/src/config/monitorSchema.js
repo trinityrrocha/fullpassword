@@ -1,4 +1,4 @@
-// Monitor Agent (migrations 49, 50 and 51): enrolment invites, profiles, agents, their history and the anti-replay nonces.
+// Monitor Agent (migrations 49 to 52): enrolment invites, profiles, agents, their history and the anti-replay nonces.
 // One statement per query, like the other ensure* helpers.
 const MONITOR_STATEMENTS = [
   `CREATE TABLE IF NOT EXISTS monitor_settings (
@@ -121,7 +121,10 @@ const MONITOR_STATEMENTS = [
     PRIMARY KEY (agent_id, kind, target, collected_at)
 )`,
   `CREATE INDEX IF NOT EXISTS idx_monitor_samples_company ON monitor_samples(company_id, collected_at)`,
-  `CREATE INDEX IF NOT EXISTS idx_monitor_samples_collected ON monitor_samples(collected_at)`
+  `CREATE INDEX IF NOT EXISTS idx_monitor_samples_collected ON monitor_samples(collected_at)`,
+  // Remote access link (migration 52): only an ID and a URL template; nothing here runs remote control.
+  `ALTER TABLE monitor_agents ADD COLUMN IF NOT EXISTS remote_id VARCHAR(64)`,
+  `ALTER TABLE monitor_settings ADD COLUMN IF NOT EXISTS remote_url_template VARCHAR(300)`
 ];
 
 const ensureMonitorSchema = async (queryable) => {

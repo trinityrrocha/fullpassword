@@ -19,6 +19,9 @@ const createAdminRouter = ({ guards = [verifyToken, requireModuleEnabled('monito
   router.post('/agents/bulk-profile', controller.bulkProfile);
   router.get('/agents/:id', uuidParam, controller.getAgent);
   router.get('/agents/:id/telemetry', uuidParam, controller.agentTelemetry);
+  router.put('/agents/:id/remote', uuidParam, controller.setRemote);
+  router.get('/remote-settings', controller.getRemoteSettings);
+  router.put('/remote-settings', controller.setRemoteSettings);
   router.post('/agents/:id/approve', uuidParam, controller.approve);
   router.post('/agents/:id/reject', uuidParam, controller.reject);
   router.post('/agents/:id/suspend', uuidParam, controller.suspend);

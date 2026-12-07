@@ -36,7 +36,7 @@ const publicAgent = (row, extra = {}) => ({
   os: row.os, os_version: row.os_version, agent_version: row.agent_version, company_id: row.company_id, company_name: row.company_name || null,
   unit: row.unit, profile_id: row.profile_id, profile_name: row.profile_name || null, config_revision: row.config_revision, applied_revision: row.applied_revision,
   apply_state: row.apply_state, apply_error: row.apply_error, local_ips: row.local_ips || [], observed_ip: row.observed_ip, last_seen_at: row.last_seen_at,
-  duplicate_flag: row.duplicate_flag === true, created_at: row.created_at, approved_at: row.approved_at, key_fingerprint: row.key_fingerprint, ...extra
+  duplicate_flag: row.duplicate_flag === true, remote_id: row.remote_id || null, created_at: row.created_at, approved_at: row.approved_at, key_fingerprint: row.key_fingerprint, ...extra
 });
 const AGENT_SELECT = `SELECT a.*, c.name AS company_name, p.name AS profile_name FROM monitor_agents a
   LEFT JOIN monitor_companies c ON c.id = a.company_id LEFT JOIN monitor_profiles p ON p.id = a.profile_id`;
@@ -491,6 +491,45 @@ const createService = ({ queryable = db, now = () => Date.now() } = {}) => {
     return { removed: true };
   };
 
+  // ---- remote access link ---------------------------------------------------------------------------------------------------------
+  // FullPassword never performs remote control. It keeps the machine's ID in the remote-access tool (RustDesk, CortenDesk, DWService...) and
+  // a URL template; the browser builds the link. Everything is validated here so no link can carry a script or credentials.
+  const REMOTE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$/;
+  const remoteId = (value) => {
+    if (value === undefined || value === null || value === '') return null;
+    const v = typeof value === 'string' ? value.replace(/[\s]/g, '') : '';
+    if (!REMOTE_ID.test(v)) throw new MonitorError('ID de acesso remoto inválido: use de 3 a 64 letras, números, ponto, traço ou sublinhado.', 'MONITOR_REMOTE_ID_INVALID');
+    return v;
+  };
+  // The template is an https URL with exactly one {id}. No credentials, no fragment, no control characters, no other scheme.
+  const remoteTemplate = (value) => {
+    if (value === undefined || value === null || String(value).trim() === '') return null;
+    const v = String(value).trim();
+    const invalid = () => new MonitorError('Modelo de URL inválido: use https, sem usuário e senha, com {id} uma única vez (ex.: https://acesso.exemplo.com/connect/{id}).', 'MONITOR_REMOTE_TEMPLATE_INVALID');
+    if (v.length > 300 || /[\u0000-\u0020\u007f"'<>\\`]/.test(v) || (v.match(/\{id\}/g) || []).length !== 1 || /[{}]/.test(v.replace('{id}', ''))) throw invalid();
+    let url; try { url = new URL(v.replace('{id}', 'ID')); } catch { throw invalid(); }
+    if (url.protocol !== 'https:' || url.username || url.password || url.hash || !url.hostname.includes('.')) throw invalid();
+    return v;
+  };
+  const getRemoteSettings = async () => {
+    const row = (await q('SELECT remote_url_template FROM monitor_settings WHERE id = 1')).rows[0];
+    return { url_template: row?.remote_url_template || null };
+  };
+  const setRemoteSettings = async (input) => {
+    const template = remoteTemplate(input?.url_template);
+    await q('INSERT INTO monitor_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING');
+    await q('UPDATE monitor_settings SET remote_url_template = $1, updated_at = CURRENT_TIMESTAMP WHERE id = 1', [template]);
+    return getRemoteSettings();
+  };
+  const setRemote = async (id, input, actorId) => {
+    const agent = await getAgentRow(id);
+    if (['rejected', 'pending'].includes(agent.state)) throw new MonitorError('Aprove o agente antes de vincular o acesso remoto.', 'MONITOR_AGENT_STATE', 409);
+    const value = remoteId(input?.remote_id);
+    await q('UPDATE monitor_agents SET remote_id = $2, updated_at = CURRENT_TIMESTAMP WHERE id = $1', [id, value]);
+    await event(id, 'remote_changed', { companyId: agent.company_id, actorId, detail: { set: value !== null } }); // the ID itself is not copied into the history
+    return getAgent(id);
+  };
+
   // ---- telemetry (storage and validation live in monitorTelemetry.js) --------------------------------------------------------------
   const telemetry = createTelemetry({ q, now, error: (...args) => new MonitorError(...args) });
   const ingestTelemetry = (agent, input) => telemetry.ingest(agent, input);
@@ -519,7 +558,7 @@ const createService = ({ queryable = db, now = () => Date.now() } = {}) => {
   const purgeTelemetry = () => telemetry.purge();
 
   return {
-    ingestTelemetry, agentTelemetry, companyOverview, purgeTelemetry,
+    ingestTelemetry, agentTelemetry, companyOverview, purgeTelemetry, setRemote, getRemoteSettings, setRemoteSettings,
     instance, instanceKey, signConfig, ensureBuiltinProfiles, listProfiles, createProfile, updateProfile, duplicateProfile, setProfileActive, profileAgents,
     listCompanies, createCompany, updateCompany, removeCompany, installInfo,
     createInvite, listInvites, revokeInvite, windowStatus, openWindow, closeWindow, enroll, authenticate, heartbeat,

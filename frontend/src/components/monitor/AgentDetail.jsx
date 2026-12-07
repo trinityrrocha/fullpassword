@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import FormDialog from '../FormDialog';
 import StatusBadge from './StatusBadge';
 import TelemetryPanel from './TelemetryPanel';
+import RemoteAccess from './RemoteAccess';
 import { getMonitorAgent, monitorAgentAction, renameMonitorAgent, linkMonitorAgent, setMonitorAgentProfile, setMonitorAgentOverrides, removeMonitorAgent } from '../../services/monitorService';
 import { describeError, formatDateTime } from '../../utils/spfbl';
 import { eventLabel, formatSettingsJson, parseSettingsJson } from '../../utils/monitor';
@@ -81,6 +82,8 @@ export default function AgentDetail({ agentId, companies, profiles, onClose, onC
               ? <TelemetryPanel agentId={agent.id} />
               : <p className="text-sm text-slate-600 dark:text-slate-300">As leituras começam depois que o equipamento é aprovado.</p>}
           </section>
+
+          {managed && <RemoteAccess key={agent.remote_id || 'none'} agent={agent} onSaved={async () => { onChanged(); await load(); }} />}
 
           {agent.state === 'pending' && (
             <div className="flex gap-2">
