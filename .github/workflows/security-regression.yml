@@ -52,6 +52,21 @@ jobs:
           if ((Get-Service FullPasswordAgent).Status -ne 'Stopped') { throw 'service did not stop' }
           .\fpagent.exe uninstall -purge
           if (Get-Service FullPasswordAgent -ErrorAction SilentlyContinue) { throw 'service still registered' }
+      - name: Build the test executable (unsigned)
+        working-directory: agent
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:CGO_ENABLED = '0'
+          go build -trimpath -o dist/fpagent.exe ./cmd/fpagent
+          (Get-FileHash dist/fpagent.exe -Algorithm SHA256).Hash.ToLower() + '  fpagent.exe' | Set-Content -Encoding ascii dist/fpagent.exe.sha256
+      - name: Publish the unsigned test executable as a run artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: fpagent-windows-unsigned
+          path: agent/dist/
+          retention-days: 14
+          if-no-files-found: error
   regression:
     runs-on: ubuntu-latest
     timeout-minutes: 20
