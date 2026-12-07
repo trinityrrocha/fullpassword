@@ -299,8 +299,13 @@ try {
   mesh.embed = false;
   await dialog.getByRole('button', { name: 'Fechar', exact: true }).click(); await dialog.waitFor({ state: 'detached' });
   await page.getByRole('button', { name: 'Detalhes de PC-2' }).click();
-  const [popup] = await Promise.all([context.waitForEvent('page') /* noopener: not reported as a popup */, dialog.getByRole('button', { name: 'Ver a tela' }).click()]);
-  await popup.waitForLoadState(); assert.match(popup.url(), /^https:\/\/acesso\.exemplo\.com\//); await popup.close();
+  // the browser's own popup handling is not what is under test: record what the panel asks window.open to do
+  await page.evaluate(() => { window.__opened = []; window.open = (...args) => { window.__opened.push(args); return null; }; });
+  await dialog.getByRole('button', { name: 'Ver a tela' }).click();
+  await page.waitForFunction(() => window.__opened.length === 1);
+  const [openedUrl, openedTarget, openedFeatures] = await page.evaluate(() => window.__opened[0]);
+  assert.match(openedUrl, /^https:\/\/acesso\.exemplo\.com\/\?login=SYNTHETIC_TOKEN/); assert.equal(openedTarget, '_blank'); assert.equal(openedFeatures, 'noopener,noreferrer');
+  assert.deepEqual(calls.filter((c) => c.path.endsWith('/mesh-session')).at(-1).body, { view: 'desktop', control: false }, 'looking asks for the view-only user');
   await dialog.getByRole('button', { name: 'Fechar', exact: true }).click(); await dialog.waitFor({ state: 'detached' });
 
   // enrollment: window + the link list (token is never listed again)
