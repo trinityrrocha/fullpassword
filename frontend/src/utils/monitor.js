@@ -32,3 +32,30 @@ export const formatSettingsJson = (settings) => (settings && Object.keys(setting
 // The token travels in the URL fragment so it is never sent to the server in a request line or written to access logs.
 export const installLink = (token) => `${window.location.origin}/instalar-agente#${token}`;
 export const installCommand = (token, origin = window.location.origin) => `.\\fpagent.exe install -server ${origin} -invite ${token}`;
+
+// ---- telemetry display helpers -------------------------------------------------------------------------------------------------
+export const RANGES = Object.freeze([{ value: '1h', label: '1 hora' }, { value: '6h', label: '6 horas' }, { value: '24h', label: '24 horas' }, { value: '7d', label: '7 dias' }]);
+// 75 % and 90 % are the usual "watch it" and "act now" marks; the profile thresholds only drive alerts, which come later.
+export const levelTone = (pct) => (pct === null || pct === undefined ? 'slate' : pct >= 90 ? 'red' : pct >= 75 ? 'amber' : 'green');
+// Packet loss has its own scale: a few percent already hurts a video call, 20 % is the default alert threshold.
+export const lossTone = (pct) => (pct === null || pct === undefined ? 'slate' : pct >= 20 ? 'red' : pct >= 5 ? 'amber' : 'green');
+export const formatPct = (v) => (v === null || v === undefined ? '—' : `${Number(v).toFixed(Number(v) >= 10 ? 0 : 1)}%`);
+export const formatMs = (v) => (v === null || v === undefined ? '—' : `${Number(v).toFixed(Number(v) >= 100 ? 0 : 1)} ms`);
+export const formatBytes = (n) => {
+  if (n === null || n === undefined) return '—';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']; let v = Number(n); let i = 0;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i += 1; }
+  return `${v.toFixed(v >= 100 || i === 0 ? 0 : 1)} ${units[i]}`;
+};
+export const lastValue = (points, key) => { for (let i = (points || []).length - 1; i >= 0; i -= 1) if (points[i][key] !== null && points[i][key] !== undefined) return points[i]; return null; };
+// "há 3 min" / "há 2 h": how old the latest value is, so a stale reading never looks current.
+export const ageLabel = (iso, now = Date.now()) => {
+  const secs = Math.max(0, Math.round((now - new Date(iso).getTime()) / 1000));
+  if (Number.isNaN(secs)) return '';
+  if (secs < 90) return 'agora';
+  if (secs < 5400) return `há ${Math.round(secs / 60)} min`;
+  if (secs < 129600) return `há ${Math.round(secs / 3600)} h`;
+  return `há ${Math.round(secs / 86400)} dias`;
+};
+export const TONE_TEXT = Object.freeze({ green: 'text-emerald-800', amber: 'text-amber-900', red: 'text-red-800', slate: 'text-slate-600' });
+export const TONE_BAR = Object.freeze({ green: 'bg-emerald-600', amber: 'bg-amber-500', red: 'bg-red-600', slate: 'bg-slate-400' });

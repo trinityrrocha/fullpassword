@@ -1,6 +1,6 @@
 # Monitoramento: agentes (FullPassword Monitor Agent)
 
-Módulo **Monitoramento** (`monitor`, desligado por padrão; ativado em Configurações > Módulos). Esta é a base do servidor: registro, aprovação, identidade, heartbeat, perfis e configuração central. O painel (Monitoramento > Agentes) e o agente para Windows (`agent/`, em Go) já existem; a telemetria (servidor e agente) já existe; os gráficos do painel, o instalador MSI e a atualização automática do agente vêm em PRs seguintes; o agente para Linux fica para depois.
+Módulo **Monitoramento** (`monitor`, desligado por padrão; ativado em Configurações > Módulos). Esta é a base do servidor: registro, aprovação, identidade, heartbeat, perfis e configuração central. O painel (Monitoramento > Agentes) e o agente para Windows (`agent/`, em Go) já existem; a telemetria (servidor, agente e painel) já existe; o instalador MSI e a atualização automática do agente vêm em PRs seguintes; o agente para Linux fica para depois.
 
 ## Princípios
 
@@ -92,7 +92,9 @@ Página `/monitoring`, só para o Super Admin e só com o módulo ativo (menu la
 - **Inscrição e links**: abre/fecha a janela de inscrição (minutos e vagas) e lista os links com empresa, usos e estado; **Gerar link** (empresa, unidade, perfil, validade, usos e aprovação automática) mostra link e comando uma única vez, e o link pode ser revogado.
 - **Perfis**: lista, cria, duplica, edita (parâmetros em JSON validados pelo servidor), ativa/desativa e mostra os equipamentos que usam cada perfil. Os três perfis iniciais são somente leitura.
 
-O agente já coleta e envia (veja "Telemetria no agente"); a exibição no painel vem na PR seguinte. Até lá a seção "Internet e hardware" do detalhe fica como aviso até a fase de coleta.
+**Internet e hardware** (detalhe do equipamento): medidores com a última leitura de CPU, memória e de cada disco (verde até 75 %, amarelo até 90 %, vermelho acima), gráficos de latência, perda, CPU (média e pico), memória e disco, e seletor de período (1 h, 6 h, 24 h, 7 d). Todo gráfico também informa último, mínimo e máximo em texto, e uma falha de medição quebra a linha em vez de desenhar um zero falso. Um equipamento aprovado que ainda não enviou leituras mostra um aviso, não gráficos vazios.
+
+**Painel da empresa** (Empresas > Painel): totais (equipamentos, online, offline, aguardando aprovação) e, por equipamento, as últimas leituras de CPU, memória, disco, latência e perda, com a idade da leitura; leitura com mais de 10 minutos aparece como "sem leitura recente". Atualiza sozinho a cada minuto e abre o detalhe de cada equipamento. Para perda de pacotes, verde abaixo de 5 %, amarelo até 20 %, vermelho a partir de 20 %. É interno (exige login de Super Admin); um link somente leitura para a empresa pode reaproveitar `GET /companies/:id/overview` no futuro.
 
 ## Agente Windows
 
@@ -120,4 +122,4 @@ Ainda não há atualização automática. Para trocar o executável: `fpagent un
 
 ## Fora desta etapa
 
-Notificação de pendentes (sino/e-mail), gráficos e visão por empresa no painel, instalador MSI e assinatura do executável, atualização automática do agente e agente Linux. O ciclo do serviço (instalar, executar como LocalService, parar, remover) roda num executor Windows da CI; reinicialização do computador, instalação por MSI e queda de energia ainda precisam de teste em máquina real.
+Notificação de pendentes (sino/e-mail), alertas e janelas de manutenção, link somente leitura por empresa, instalador MSI e assinatura do executável, atualização automática do agente e agente Linux. O ciclo do serviço (instalar, executar como LocalService, parar, remover) roda num executor Windows da CI; reinicialização do computador, instalação por MSI e queda de energia ainda precisam de teste em máquina real.

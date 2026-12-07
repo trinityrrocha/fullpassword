@@ -2,6 +2,9 @@ import { useState } from 'react';
 import { Link2, Plus } from 'lucide-react';
 import CompanyDialog from './CompanyDialog';
 import LinkDialog from './LinkDialog';
+import CompanyOverview from './CompanyOverview';
+import AgentDetail from './AgentDetail';
+import ApproveDialog from './ApproveDialog';
 import { removeMonitorCompany } from '../../services/monitorService';
 import { describeError } from '../../utils/spfbl';
 import { dangerButton, primaryButton, secondaryButton } from './ui';
@@ -9,6 +12,9 @@ import { dangerButton, primaryButton, secondaryButton } from './ui';
 export default function CompaniesTab({ companies, profiles, onChanged }) {
   const [editing, setEditing] = useState(undefined); // undefined: closed, null: new, object: edit
   const [linking, setLinking] = useState(null);
+  const [overview, setOverview] = useState(null);
+  const [detailId, setDetailId] = useState(null);
+  const [approving, setApproving] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const remove = async (c) => {
@@ -37,6 +43,7 @@ export default function CompaniesTab({ companies, profiles, onChanged }) {
                 <td className="p-2">{c.agents}</td>
                 <td className="p-2">{c.active_links}</td>
                 <td className="whitespace-nowrap p-2 text-right">
+                  <button type="button" className={`${primaryButton} mr-2 h-8`} onClick={() => setOverview(c)} aria-label={`Painel de ${c.name}`}>Painel</button>
                   <button type="button" className={`${secondaryButton} mr-2 h-8`} onClick={() => setLinking(c)} aria-label={`Gerar link de instalação de ${c.name}`}><Link2 className="mr-1 h-4 w-4" aria-hidden="true" />Gerar link</button>
                   <button type="button" className={`${secondaryButton} mr-2 h-8`} onClick={() => setEditing(c)} aria-label={`Editar ${c.name}`}>Editar</button>
                   <button type="button" className={`${dangerButton} h-8`} disabled={busy} onClick={() => remove(c)} aria-label={`Remover ${c.name}`}>Remover</button>
@@ -48,6 +55,9 @@ export default function CompaniesTab({ companies, profiles, onChanged }) {
         </table>
       </div>
       {editing !== undefined && <CompanyDialog company={editing} onClose={() => setEditing(undefined)} onDone={() => { setEditing(undefined); onChanged(); }} />}
+      {overview && !detailId && !approving && <CompanyOverview company={overview} onClose={() => setOverview(null)} onOpenAgent={setDetailId} />}
+      {detailId && <AgentDetail agentId={detailId} companies={companies} profiles={profiles} onClose={() => setDetailId(null)} onChanged={onChanged} onApprove={(a) => { setDetailId(null); setApproving(a); }} />}
+      {approving && <ApproveDialog agent={approving} companies={companies} profiles={profiles} onClose={() => setApproving(null)} onDone={() => { setApproving(null); onChanged(); }} />}
       {linking && <LinkDialog company={linking} companies={companies} profiles={profiles} onClose={() => setLinking(null)} onDone={onChanged} />}
     </div>
   );

@@ -33,3 +33,5 @@ export const removeMonitorCompany = async (id) => (await api.delete(`/monitor/co
 // Public (no session, no CSRF): used by the install page of a shared link. A plain client is used on purpose so the app's
 // interceptors (CSRF, session redirects) never run for a visitor without an account. The token travels in the body.
 export const getInstallInfo = async (token) => (await axios.post(`${api.defaults.baseURL}/monitor/agent/install-info`, { token }, { withCredentials: false })).data;
+export const getMonitorAgentTelemetry = async (id, range) => (await api.get(`/monitor/agents/${enc(id)}/telemetry`, { params: { range } })).data;
+export const getMonitorCompanyOverview = async (id) => (await api.get(`/monitor/companies/${enc(id)}/overview`)).data;
