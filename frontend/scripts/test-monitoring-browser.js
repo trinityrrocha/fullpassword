@@ -35,17 +35,17 @@ try {
   await context.addCookies([{ name: 'fp_csrf', value: 'SYNTHETIC_CSRF', url: origin }]);
   const errors = []; page.on('pageerror', (e) => errors.push(e.message));
   const uid = (n) => `00000000-0000-0000-0000-${String(n).padStart(12, '0')}`;
-  const clients = [{ id: uid(900), name: 'Cliente Alfa' }, { id: uid(901), name: 'Cliente Beta' }];
+  let companies = [{ id: uid(900), name: 'Empresa Alfa', responsible: 'Ana', agents: 2, active_links: 0 }, { id: uid(901), name: 'Empresa Beta', responsible: null, agents: 0, active_links: 0 }];
   let profiles = [
     { id: uid(800), slug: 'economico', name: 'Econômico', description: 'Menos coletas', builtin: true, active: true, settings: {}, agents: 0 },
     { id: uid(801), slug: 'padrao', name: 'Padrão', description: 'Equilíbrio', builtin: true, active: true, settings: {}, agents: 2 },
     { id: uid(802), slug: 'critico', name: 'Crítico', description: 'Coleta intensa', builtin: true, active: true, settings: {}, agents: 0 }
   ];
-  const mk = (n, extra) => ({ id: uid(n), state: 'approved', hostname: `PC-${n}`, display_name: null, name: `PC-${n}`, os: 'Windows 11', os_version: '23H2', agent_version: '0.1.0', client_id: uid(900), client_name: 'Cliente Alfa', unit: 'Matriz', profile_id: uid(801), profile_name: 'Padrão', config_revision: 1, applied_revision: 1, apply_state: 'applied', apply_error: null, local_ips: ['10.0.0.' + n], observed_ip: '203.0.113.' + n, last_seen_at: new Date().toISOString(), duplicate_flag: false, created_at: new Date().toISOString(), approved_at: new Date().toISOString(), key_fingerprint: 'ab:cd', online: true, ...extra });
-  let agents = [mk(1, {}), mk(2, { online: false, last_seen_at: null }), mk(3, { state: 'pending', client_id: null, client_name: null, unit: null, profile_id: null, profile_name: null, online: false }), mk(4, { state: 'revoked', online: false })];
+  const mk = (n, extra) => ({ id: uid(n), state: 'approved', hostname: `PC-${n}`, display_name: null, name: `PC-${n}`, os: 'Windows 11', os_version: '23H2', agent_version: '0.1.0', company_id: uid(900), company_name: 'Empresa Alfa', unit: 'Matriz', profile_id: uid(801), profile_name: 'Padrão', config_revision: 1, applied_revision: 1, apply_state: 'applied', apply_error: null, local_ips: ['10.0.0.' + n], observed_ip: '203.0.113.' + n, last_seen_at: new Date().toISOString(), duplicate_flag: false, created_at: new Date().toISOString(), approved_at: new Date().toISOString(), key_fingerprint: 'ab:cd', online: true, ...extra });
+  let agents = [mk(1, {}), mk(2, { online: false, last_seen_at: null }), mk(3, { state: 'pending', company_id: null, company_name: null, unit: null, profile_id: null, profile_name: null, online: false }), mk(4, { state: 'revoked', online: false })];
   let invites = []; let win = { open: false, open_until: null, remaining: 0 };
   const calls = [];
-  const counts = () => ({ all: agents.length, pending: agents.filter((a) => a.state === 'pending').length, unlinked: agents.filter((a) => !a.client_id).length, online: agents.filter((a) => a.online).length, offline: agents.filter((a) => a.state === 'approved' && !a.online).length, suspended: agents.filter((a) => a.state === 'suspended').length, revoked: agents.filter((a) => a.state === 'revoked').length });
+  const counts = () => ({ all: agents.length, pending: agents.filter((a) => a.state === 'pending').length, unlinked: agents.filter((a) => !a.company_id).length, online: agents.filter((a) => a.online).length, offline: agents.filter((a) => a.state === 'approved' && !a.online).length, suspended: agents.filter((a) => a.state === 'suspended').length, revoked: agents.filter((a) => a.state === 'revoked').length });
   await page.route('**/*', async (route) => {
     const req = route.request(); const url = new URL(req.url());
     assert.equal(url.origin, origin);
@@ -54,19 +54,21 @@ try {
     calls.push({ method: req.method(), path: url.pathname, body });
     const json = (data, status = 200) => route.fulfill({ status, json: data });
     const m = req.method(); const p = url.pathname.replace('/api/monitor', '');
-    if (url.pathname === '/api/clients') return json(clients);
+    if (url.pathname === '/api/clients') return json({ error: 'o painel não depende de clientes' }, 500);
+    if (p === '/companies' && m === 'GET') return json({ companies });
+    if (p === '/companies' && m === 'POST') { companies = [...companies, { id: uid(902), name: body.name, responsible: body.responsible, agents: 0, active_links: 0 }]; return json(companies.at(-1), 201); }
     if (p === '/profiles' && m === 'GET') return json({ profiles });
     if (p === '/profiles' && m === 'POST') { profiles = [...profiles, { id: uid(850), slug: null, name: body.name, description: body.description, builtin: false, active: true, settings: body.settings, agents: 0 }]; return json({ id: uid(850) }, 201); }
     if (p === '/agents' && m === 'GET') {
       const f = url.searchParams.get('filter') || 'all'; const q = (url.searchParams.get('search') || '').toLowerCase();
-      let list = agents.filter((a) => f === 'all' || (f === 'pending' && a.state === 'pending') || (f === 'online' && a.online) || (f === 'offline' && a.state === 'approved' && !a.online) || (f === 'revoked' && a.state === 'revoked') || (f === 'unlinked' && !a.client_id) || (f === 'suspended' && a.state === 'suspended'));
-      if (q) list = list.filter((a) => `${a.name} ${a.hostname} ${a.client_name} ${a.observed_ip}`.toLowerCase().includes(q));
+      let list = agents.filter((a) => f === 'all' || (f === 'pending' && a.state === 'pending') || (f === 'online' && a.online) || (f === 'offline' && a.state === 'approved' && !a.online) || (f === 'revoked' && a.state === 'revoked') || (f === 'unlinked' && !a.company_id) || (f === 'suspended' && a.state === 'suspended'));
+      if (q) list = list.filter((a) => `${a.name} ${a.hostname} ${a.company_name} ${a.observed_ip}`.toLowerCase().includes(q));
       return json({ agents: list, total: list.length, page: 1, page_size: 20, counts: counts() });
     }
     let match = p.match(/^\/agents\/([^/]+)\/(approve|reject|suspend|resume|revoke)$/);
     if (match && m === 'POST') {
       const a = agents.find((x) => x.id === match[1]);
-      if (match[2] === 'approve') Object.assign(a, { state: 'approved', client_id: body.client_id, client_name: clients.find((c) => c.id === body.client_id).name, unit: body.unit, profile_id: body.profile_id, profile_name: 'Padrão', online: false });
+      if (match[2] === 'approve') Object.assign(a, { state: 'approved', company_id: body.company_id, company_name: companies.find((c) => c.id === body.company_id).name, unit: body.unit, profile_id: body.profile_id, profile_name: 'Padrão', online: false });
       if (match[2] === 'suspend') Object.assign(a, { state: 'suspended', online: false });
       if (match[2] === 'revoke') Object.assign(a, { state: 'revoked', online: false });
       if (match[2] === 'reject') Object.assign(a, { state: 'rejected' });
@@ -75,7 +77,7 @@ try {
     match = p.match(/^\/agents\/([^/]+)$/);
     if (match && m === 'GET') { const a = agents.find((x) => x.id === match[1]); return json({ ...a, overrides: {}, effective_config: a.state === 'approved' ? { ping_interval: 10 } : null, events: [{ id: 1, kind: 'enrolled', created_at: new Date().toISOString() }] }); }
     if (p === '/invites' && m === 'GET') return json({ invites });
-    if (p === '/invites' && m === 'POST') { invites = [{ id: uid(700), label: body.label, expires_at: new Date(Date.now() + 3600e3).toISOString(), status: 'active' }]; return json({ id: uid(700), token: 'fpinv_SYNTHETIC_TOKEN_ONCE', expires_at: invites[0].expires_at }, 201); }
+    if (p === '/invites' && m === 'POST') { invites = [{ id: uid(700), label: null, company_name: companies.find((c) => c.id === body.company_id).name, unit: body.unit, max_uses: body.max_uses, uses: 0, auto_approve: body.auto_approve, expires_at: new Date(Date.now() + 3600e3).toISOString(), status: 'active' }]; return json({ id: uid(700), token: 'fpmi_SYNTHETIC_TOKEN_ONCE', expires_at: invites[0].expires_at }, 201); }
     if (p === '/window' && m === 'GET') return json(win);
     if (p === '/window' && m === 'POST') { win = { open: true, open_until: new Date(Date.now() + 600e3).toISOString(), remaining: body.max }; return json(win); }
     if (p === '/window' && m === 'DELETE') { win = { open: false, open_until: null, remaining: 0 }; return json(win); }
@@ -96,15 +98,15 @@ try {
   await page.getByLabel('Buscar equipamentos').fill('');
   await page.getByRole('row', { name: /PC-1/ }).waitFor();
 
-  // approve: client is required, then approval posts client/unit/profile
+  // approve: company is required, then approval posts company/unit/profile
   await page.getByRole('row', { name: /PC-3/ }).getByRole('button', { name: 'Aprovar' }).click();
   const dialog = page.getByRole('dialog');
   await dialog.getByRole('button', { name: 'Aprovar', exact: true }).click();
-  await dialog.getByText('Escolha o cliente deste equipamento.').waitFor();
-  await dialog.getByLabel('Cliente').selectOption({ label: 'Cliente Beta' }); await dialog.getByLabel(/Unidade/).fill('Filial 2');
+  await dialog.getByText('Escolha a empresa deste equipamento.').waitFor();
+  await dialog.getByLabel('Empresa').selectOption({ label: 'Empresa Beta' }); await dialog.getByLabel(/Unidade/).fill('Filial 2');
   await dialog.getByRole('button', { name: 'Aprovar', exact: true }).click(); await dialog.waitFor({ state: 'detached' });
   const approve = calls.find((c) => c.path.endsWith('/approve'));
-  assert.deepEqual(approve.body, { client_id: uid(901), unit: 'Filial 2', profile_id: uid(801) });
+  assert.deepEqual(approve.body, { company_id: uid(901), unit: 'Filial 2', profile_id: uid(801) });
   assert.equal(await page.getByRole('tab', { name: /Aguardando aprovação/ }).textContent(), 'Aguardando aprovação (0)');
 
   // detail: sections, two-step revoke
@@ -117,15 +119,29 @@ try {
   await dialog.getByText('Equipamento revogado.').waitFor();
   await dialog.getByRole('button', { name: 'Fechar', exact: true }).click(); await dialog.waitFor({ state: 'detached' });
 
-  // enrollment: window + invite token shown once
-  await page.getByRole('tab', { name: 'Inscrição e convites' }).click();
+  // companies: own registry (name + responsible), then a shareable link bound to it
+  await page.getByRole('tab', { name: 'Empresas' }).click();
+  await page.getByRole('button', { name: 'Nova empresa' }).click();
+  await dialog.getByRole('button', { name: 'Salvar' }).click(); await dialog.getByText('Informe o nome da empresa.').waitFor();
+  await dialog.getByLabel('Nome').fill('Padaria Central'); await dialog.getByLabel('Responsável').fill('Maria'); await dialog.getByRole('button', { name: 'Salvar' }).click(); await dialog.waitFor({ state: 'detached' });
+  assert.deepEqual(calls.find((c) => c.method === 'POST' && c.path === '/api/monitor/companies').body, { name: 'Padaria Central', responsible: 'Maria' });
+  await page.getByRole('row', { name: /Padaria Central/ }).getByRole('button', { name: /Gerar link/ }).click();
+  await dialog.getByLabel('Unidade (opcional)').fill('Matriz'); await dialog.getByLabel(/Máx\. de equipamentos/).fill('3');
+  assert.equal(await dialog.getByLabel(/Aprovar automaticamente/).isChecked(), false, 'auto-approve is off by default');
+  await dialog.getByRole('button', { name: 'Gerar link', exact: true }).click();
+  const link = await dialog.getByTestId('install-link').textContent();
+  assert.equal(link, `${origin}/instalar-agente#fpmi_SYNTHETIC_TOKEN_ONCE`);
+  assert.equal(await dialog.getByTestId('install-command').textContent(), `.\\fpagent.exe install -server ${origin} -invite fpmi_SYNTHETIC_TOKEN_ONCE`);
+  const made = calls.find((c) => c.method === 'POST' && c.path === '/api/monitor/invites').body;
+  assert.deepEqual({ ...made, company_id: undefined }, { company_id: undefined, unit: 'Matriz', profile_id: null, ttl_minutes: 1440, max_uses: 3, auto_approve: false });
+  await dialog.getByRole('button', { name: 'Já copiei' }).click(); await dialog.waitFor({ state: 'detached' });
+
+  // enrollment: window + the link list (token is never listed again)
+  await page.getByRole('tab', { name: 'Inscrição e links' }).click();
   await page.getByRole('button', { name: 'Abrir janela' }).click(); await page.getByRole('status').filter({ hasText: 'Aberta até' }).waitFor();
   await page.getByRole('button', { name: 'Fechar janela' }).click(); await page.getByRole('button', { name: 'Abrir janela' }).waitFor();
-  await page.getByLabel('Identificação').fill('Servidor X'); await page.getByRole('button', { name: 'Criar convite' }).click();
-  assert.equal(await page.getByTestId('invite-token').textContent(), 'fpinv_SYNTHETIC_TOKEN_ONCE');
-  await page.getByRole('button', { name: 'Já copiei' }).click();
-  assert.equal(await page.getByTestId('invite-token').count(), 0, 'token is not shown again');
-  await page.getByText('Servidor X').waitFor();
+  await page.getByText(/Padaria Central · Matriz · Ativo · 0\/3 usos/).waitFor();
+  assert.equal(await page.getByText('fpmi_SYNTHETIC_TOKEN_ONCE').count(), 0, 'token is not shown again');
 
   // profiles: built-ins are read-only, custom profile created
   await page.getByRole('tab', { name: 'Perfis' }).click();
@@ -141,7 +157,7 @@ try {
   await dialog.getByRole('button', { name: 'Salvar' }).click(); await dialog.getByText('JSON inválido.').waitFor();
   assert.equal(calls.filter((c) => c.method === 'POST' && c.path === '/api/monitor/profiles').length, 1, 'invalid JSON never reaches the server');
   assert.deepEqual(errors, []);
-  console.log(JSON.stringify({ monitoring: 'PASS', list: 'filters + search + counts', approve: 'client required', detail: 'two-step revoke', enrollment: 'window + token once', profiles: 'builtin read-only, JSON validated' }));
+  console.log(JSON.stringify({ monitoring: 'PASS', list: 'filters + search + counts', approve: 'company required', detail: 'two-step revoke', companies: 'own registry + link', enrollment: 'window + links', profiles: 'builtin read-only, JSON validated' }));
 } finally {
   await browser?.close(); await vite.close();
 }

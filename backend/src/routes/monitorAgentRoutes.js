@@ -1,7 +1,7 @@
 const express = require('express');
 const { getService, MonitorError } = require('../services/monitorService');
 const { requireModuleEnabled } = require('../services/modulesService');
-const { monitorEnrollLimiter, monitorAgentLimiter } = require('../middleware/writeRateLimiters');
+const { monitorEnrollLimiter, monitorInstallInfoLimiter, monitorAgentLimiter } = require('../middleware/writeRateLimiters');
 const { getClientIp } = require('../services/clientIpService');
 const { safeLogError } = require('../utils/safeLogger');
 
@@ -38,6 +38,14 @@ const createAgentRouter = ({ service = null } = {}) => {
 
   // What an agent (or the installer's "Testar conexão") checks before enrolling: which installation this is and which key to pin.
   router.get('/instance', async (_req, res) => { try { return res.status(200).json(await svc().instance()); } catch (error) { return fail(res, error); } });
+
+  // Public (no session): the install page of a shared link asks what the link is for. The token travels in the body, never in a URL or log.
+  router.post('/install-info', monitorInstallInfoLimiter, async (req, res) => {
+    try {
+      const { json } = parseBody(req);
+      return res.status(200).json(await svc().installInfo(json.token));
+    } catch (error) { return fail(res, error); }
+  });
 
   router.post('/enroll', monitorEnrollLimiter, async (req, res) => {
     try {

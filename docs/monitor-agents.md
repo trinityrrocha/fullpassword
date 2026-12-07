@@ -5,17 +5,17 @@ Módulo **Monitoramento** (`monitor`, desligado por padrão; ativado em Configur
 ## Princípios
 
 - O agente **sempre inicia** a comunicação (HTTPS). Nenhuma porta é aberta no cliente.
-- Identidade = UUID + par de chaves **Ed25519** gerado no equipamento. Nome, hostname, IP, cliente e unidade são atributos que mudam sem alterar a identidade.
+- Identidade = UUID + par de chaves **Ed25519** gerado no equipamento. Nome, hostname, IP, empresa e unidade são atributos que mudam sem alterar a identidade.
 - O servidor só entrega **valores declarativos** de parâmetros conhecidos. Nunca comando, script, executável, caminho de arquivo ou SQL (`monitorProfiles.js` recusa qualquer chave desconhecida).
 - Antes da aprovação o agente só envia presença e identificação, e só recebe `{state, server_time}`.
 - Todas as ações administrativas exigem Super Admin e são auditadas (`monitor_*`), sem token, chave, assinatura ou valores da configuração.
 
 ## Registro e aprovação
 
-1. O Super Admin cria um **convite** (`POST /api/monitor/invites`; validade de 5 min a 7 dias, uso único, revogável; o token `fpmi_…` só aparece na criação e fica guardado como hash SHA-256) ou abre uma **janela de inscrição** (`POST /api/monitor/window`: até 120 min e 50 inscrições, fecha sozinha).
+1. O Super Admin cria um **link de instalação** (convite: `POST /api/monitor/invites`; validade de 5 min a 30 dias, de 1 a 100 usos, revogável; vinculado a uma empresa, com unidade e perfil opcionais e **aprovação automática opcional, desligada por padrão**; o token `fpmi_…` só aparece na criação e fica guardado como hash SHA-256) ou abre uma **janela de inscrição** (`POST /api/monitor/window`: até 120 min e 50 inscrições, fecha sozinha).
 2. O agente chama `GET /api/monitor/agent/instance` (versão da API, id e **chave pública da instalação**, que ele fixa) e depois `POST /api/monitor/agent/enroll` com `{invite?, public_key, hostname, os, os_version, agent_version}`. `public_key` é o Base64 dos 32 bytes da chave Ed25519.
-3. O equipamento nasce `pending`, sem empresa. A mesma chave enviada de novo devolve o mesmo agente. Há limite de 200 pendentes e de 10 tentativas por 15 min por endereço.
-4. O Super Admin **aprova** (`POST /agents/:id/approve`: nome, cliente, unidade, perfil) ou **recusa**. Só então o agente recebe configuração (`config_revision = 1`).
+3. O equipamento nasce `pending`; se o link tiver empresa, unidade e perfil, ele já chega **vinculado** (e entra `approved` só se o link tiver aprovação automática). Uma inscrição que falha devolve o uso ao link. Sem link, nasce sem empresa. A mesma chave enviada de novo devolve o mesmo agente. Há limite de 200 pendentes e de 10 tentativas por 15 min por endereço.
+4. O Super Admin **aprova** (`POST /agents/:id/approve`: nome, empresa, unidade, perfil; o que veio do link é herdado quando omitido) ou **recusa**. Só então o agente recebe configuração (`config_revision = 1`).
 
 Estados: `pending`, `approved`, `suspended`, `revoked` (final), `rejected`.
 
@@ -52,20 +52,27 @@ Parâmetros (inteiros com limites validados no servidor e de novo no agente): in
 
 Configuração efetiva = padrões, depois perfil, depois ajustes do agente. Perfis iniciais (Econômico, Padrão, Crítico) são somente leitura; duplique para personalizar. Editar um perfil, trocar o perfil ou ajustar um agente gera nova revisão. Troca em massa (`POST /agents/bulk-profile`) mostra o impacto antes e só aplica com `confirm: true`.
 
-## Cliente e histórico
+## Empresas e histórico
 
-`monitor_agent_events` guarda cada evento com o cliente vigente **na hora**. Uma transferência (`PUT /agents/:id/link`) registra origem e destino, e o histórico anterior continua com o cliente antigo.
+O módulo tem **cadastro próprio de empresas** (`monitor_companies`: nome único sem diferenciar maiúsculas e responsável), sem relação com os clientes do cofre nem com usuários (`GET/POST /companies`, `PUT/DELETE /companies/:id`). Remover uma empresa apaga os links dela, mas é recusado (409 `MONITOR_COMPANY_IN_USE`) enquanto houver equipamentos vinculados. A coluna `monitor_agents.client_id` da migration 49 ficou sem uso.
+
+`monitor_agent_events` guarda cada evento com a empresa vigente **na hora**. Uma transferência (`PUT /agents/:id/link`) registra origem e destino, e o histórico anterior continua com a empresa antiga.
+
+## Link de instalação (sem login)
+
+O link `https://<servidor>/instalar-agente#<token>` pode ser compartilhado com quem vai instalar, sem conta e sem senha. O token fica no **fragmento** da URL, que o navegador não envia ao servidor (não aparece em logs de acesso). A página chama o endpoint público `POST /api/monitor/agent/install-info` com o token no corpo (limite de 60 por 15 min por endereço) e recebe **somente** empresa, unidade, validade e usos restantes; qualquer token desconhecido, expirado, revogado ou esgotado responde o mesmo 404. O responsável, o perfil e os ids nunca saem. A página mostra o comando `fpagent.exe install -server <servidor> -invite <token>`. O download do executável assinado ainda não existe: ele chega com o instalador MSI.
 
 ## Backup
 
-`monitor_settings`, `monitor_profiles`, `monitor_enrollment_invites`, `monitor_agents` e `monitor_agent_events` entram no backup. Os nonces anti-replay não entram.
+`monitor_settings`, `monitor_profiles`, `monitor_companies`, `monitor_enrollment_invites`, `monitor_agents` e `monitor_agent_events` entram no backup. Os nonces anti-replay não entram.
 
 ## Painel (Monitoramento > Agentes)
 
 Página `/monitoring`, só para o Super Admin e só com o módulo ativo (menu lateral e cartão em Configurações → Módulos).
 
-- **Agentes**: filtros Todos, Aguardando aprovação, Não vinculados, Online, Offline, Suspensos e Revogados (com contagem), busca por nome, hostname, cliente, unidade ou IP, paginação 20/40/100. Aprovar exige o cliente; unidade e perfil são escolhidos no diálogo. O detalhe mostra resumo, configuração desejada x aplicada, histórico e as ações permitidas no estado atual (renomear, vincular, trocar perfil, ajustes do equipamento, suspender/reativar, revogar e remover; revogar, rejeitar e remover pedem confirmação). Seleção em lote troca o perfil com prévia do impacto antes de confirmar.
-- **Inscrição e convites**: abre/fecha a janela de inscrição (minutos e vagas) e cria convites de uso único; o código aparece uma única vez.
+- **Agentes**: filtros Todos, Aguardando aprovação, Não vinculados, Online, Offline, Suspensos e Revogados (com contagem), busca por nome, hostname, empresa, unidade ou IP, paginação 20/40/100. Aprovar exige a empresa (já preenchida quando veio de um link); unidade e perfil são escolhidos no diálogo. O detalhe mostra resumo, configuração desejada x aplicada, histórico e as ações permitidas no estado atual (renomear, vincular, trocar perfil, ajustes do equipamento, suspender/reativar, revogar e remover; revogar, rejeitar e remover pedem confirmação). Seleção em lote troca o perfil com prévia do impacto antes de confirmar.
+- **Empresas**: cadastro (nome e responsável), edição, remoção e **Gerar link** por empresa.
+- **Inscrição e links**: abre/fecha a janela de inscrição (minutos e vagas) e lista os links com empresa, usos e estado; **Gerar link** (empresa, unidade, perfil, validade, usos e aprovação automática) mostra link e comando uma única vez, e o link pode ser revogado.
 - **Perfis**: lista, cria, duplica, edita (parâmetros em JSON validados pelo servidor), ativa/desativa e mostra os equipamentos que usam cada perfil. Os três perfis iniciais são somente leitura.
 
 Ainda não há dados de telemetria: a seção "Internet e hardware" do detalhe fica como aviso até a fase de coleta.

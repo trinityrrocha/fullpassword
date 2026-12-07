@@ -18,6 +18,7 @@
     "test:team-spfbl:browser": "node scripts/test-team-spfbl-access-browser.js",
     "test:team-notifications:browser": "node scripts/test-team-notifications-browser.js",
     "test:monitoring:browser": "node scripts/test-monitoring-browser.js",
+    "test:install-page:browser": "node scripts/test-install-page-browser.js",
     "test:system-update:browser": "node scripts/test-system-update-panel-browser.js",
     "pretest": "node scripts/test-api-reauth.js && node scripts/test-system-update-panel.js && node scripts/test-identity-unlock-change.js && node scripts/test-password-policy.js",
     "test:profile-security:browser": "node scripts/test-profile-security-browser.js",

@@ -29,3 +29,6 @@ export const parseSettingsJson = (raw) => {
   } catch { return { error: 'JSON inválido.' }; }
 };
 export const formatSettingsJson = (settings) => (settings && Object.keys(settings).length ? JSON.stringify(settings, null, 2) : '');
+// The token travels in the URL fragment so it is never sent to the server in a request line or written to access logs.
+export const installLink = (token) => `${window.location.origin}/instalar-agente#${token}`;
+export const installCommand = (token, origin = window.location.origin) => `.\\fpagent.exe install -server ${origin} -invite ${token}`;

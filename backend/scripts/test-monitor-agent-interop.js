@@ -47,7 +47,7 @@ async function run() {
   await ensureSecuritySchema();
   await pg.query(`INSERT INTO users(id,name,email,hash_senha_login,wrapped_key,crypto_salt,role,is_super_admin,is_active) VALUES
     ($1,'Admin','admin@example.invalid','H','W','S','admin',true,true), ($2,'Ana','ana@example.invalid','H','W','S','user',false,true)`, [ADMIN, USER]);
-  await pg.query("INSERT INTO clients (id, name) VALUES ($1, 'Empresa A')", [id(10)]);
+  await pg.query("INSERT INTO monitor_companies (id, name) VALUES ($1, 'Empresa A')", [id(10)]);
   await pg.query("UPDATE system_modules SET enabled = TRUE WHERE module_key = 'monitor'");
   // The real app order: agent router (raw body) first, then the JSON parser, then the admin router behind its guards.
   const app = express();
@@ -91,7 +91,7 @@ async function run() {
   // 2. Approve in the panel: the next cycle receives and VERIFIES the config signed by the real server, then reports it
   const profiles = (await call('GET', '/api/monitor/profiles', { user: 'admin' })).body.profiles;
   const padrao = profiles.find((p) => p.slug === 'padrao');
-  const approved = await call('POST', `/api/monitor/agents/${row.id}/approve`, { user: 'admin', body: { client_id: id(10), unit: 'Matriz', profile_id: padrao.id } });
+  const approved = await call('POST', `/api/monitor/agents/${row.id}/approve`, { user: 'admin', body: { company_id: id(10), unit: 'Matriz', profile_id: padrao.id } });
   assert.equal(approved.status, 200, approved.text);
   assert.equal((await runAgent()).code, 0);
   assert.match(await status(), /Configuração aplicada: revisão 1/);

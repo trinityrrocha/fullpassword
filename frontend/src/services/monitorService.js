@@ -1,3 +1,4 @@
+import axios from 'axios';
 import api from './api';
 
 // Thin wrappers over the Monitoring admin API (Super Admin only). The server validates and audits everything.
@@ -25,3 +26,10 @@ export const updateMonitorProfile = async (id, payload) => (await api.put(`/moni
 export const duplicateMonitorProfile = async (id, name) => (await api.post(`/monitor/profiles/${enc(id)}/duplicate`, { name })).data;
 export const setMonitorProfileActive = async (id, active) => (await api.put(`/monitor/profiles/${enc(id)}/active`, { active })).data;
 export const listMonitorProfileAgents = async (id) => (await api.get(`/monitor/profiles/${enc(id)}/agents`)).data.agents || [];
+export const listMonitorCompanies = async () => (await api.get('/monitor/companies')).data.companies || [];
+export const createMonitorCompany = async (payload) => (await api.post('/monitor/companies', payload)).data;
+export const updateMonitorCompany = async (id, payload) => (await api.put(`/monitor/companies/${enc(id)}`, payload)).data;
+export const removeMonitorCompany = async (id) => (await api.delete(`/monitor/companies/${enc(id)}`)).data;
+// Public (no session, no CSRF): used by the install page of a shared link. A plain client is used on purpose so the app's
+// interceptors (CSRF, session redirects) never run for a visitor without an account. The token travels in the body.
+export const getInstallInfo = async (token) => (await axios.post(`${api.defaults.baseURL}/monitor/agent/install-info`, { token }, { withCredentials: false })).data;

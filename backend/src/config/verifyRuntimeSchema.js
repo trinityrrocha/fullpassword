@@ -13,6 +13,9 @@ const verifyRuntimeSchema=async(queryable=db)=>{
   await queryable.query('SELECT s.rbl_enabled,s.rbl_batch_size,s.rbl_interval_hours,s.rbl_domains_per_day,s.rbl_recheck_hours,s.rbl_zones,s.rbl_last_run_at,d.next_rbl_check_at,c.status,c.results,c.ips,c.detail,u.domains FROM dm_settings s CROSS JOIN dm_domains d CROSS JOIN dm_rbl_checks c CROSS JOIN dm_rbl_usage u LIMIT 0');
   await queryable.query('SELECT user_id,can_view,can_edit,can_add,can_delete FROM client_user_access LIMIT 0');
   await queryable.query('SELECT s.digest_times,s.weekly_day,s.weekly_time,s.last_digest_slot,s.last_weekly_slot,u.mailreport_enabled,u.reputation_enabled,u.last_digest_at FROM mailreport_notification_settings s CROSS JOIN user_mail_notifications u LIMIT 0');
+  await queryable.query('SELECT id,name,responsible FROM monitor_companies LIMIT 0');
+  await queryable.query('SELECT company_id,max_uses,uses,auto_approve,unit,profile_id FROM monitor_enrollment_invites LIMIT 0');
+  await queryable.query('SELECT company_id FROM monitor_agents LIMIT 0');
   await queryable.query('SELECT instance_id,signing_public_key,signing_private_key_enc,window_open_until,window_remaining FROM monitor_settings LIMIT 0');
   await queryable.query('SELECT a.id,a.public_key,a.key_fingerprint,a.state,a.client_id,a.profile_id,a.overrides,a.config_revision,a.applied_revision,a.apply_state,a.local_ips,a.last_seq,a.last_seen_at,a.duplicate_flag,p.slug,p.settings,i.token_hash,i.used_by_agent,e.kind,e.detail,n.nonce FROM monitor_agents a CROSS JOIN monitor_profiles p CROSS JOIN monitor_enrollment_invites i CROSS JOIN monitor_agent_events e CROSS JOIN monitor_agent_nonces n LIMIT 0');
   await queryable.query('SELECT user_shares FROM vault_migration_stages LIMIT 0');

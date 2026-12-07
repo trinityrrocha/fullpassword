@@ -11,7 +11,8 @@ class MonitorError extends Error {
 
 const API_VERSION = 1;
 const MAX_PENDING = 200;
-const INVITE_MAX_MINUTES = 7 * 24 * 60;
+const INVITE_MAX_MINUTES = 30 * 24 * 60;
+const INVITE_MAX_USES = 100;
 const WINDOW_MAX_MINUTES = 120;
 const WINDOW_MAX_ENROLLMENTS = 50;
 const NONCE_RETENTION_MS = 10 * 60 * 1000;
@@ -30,13 +31,13 @@ const text = (value, max, { required = false, label = 'Campo' } = {}) => {
 };
 const publicAgent = (row, extra = {}) => ({
   id: row.id, state: row.state, hostname: row.hostname, display_name: row.display_name, name: row.display_name || row.hostname,
-  os: row.os, os_version: row.os_version, agent_version: row.agent_version, client_id: row.client_id, client_name: row.client_name || null,
+  os: row.os, os_version: row.os_version, agent_version: row.agent_version, company_id: row.company_id, company_name: row.company_name || null,
   unit: row.unit, profile_id: row.profile_id, profile_name: row.profile_name || null, config_revision: row.config_revision, applied_revision: row.applied_revision,
   apply_state: row.apply_state, apply_error: row.apply_error, local_ips: row.local_ips || [], observed_ip: row.observed_ip, last_seen_at: row.last_seen_at,
   duplicate_flag: row.duplicate_flag === true, created_at: row.created_at, approved_at: row.approved_at, key_fingerprint: row.key_fingerprint, ...extra
 });
-const AGENT_SELECT = `SELECT a.*, c.name AS client_name, p.name AS profile_name FROM monitor_agents a
-  LEFT JOIN clients c ON c.id = a.client_id LEFT JOIN monitor_profiles p ON p.id = a.profile_id`;
+const AGENT_SELECT = `SELECT a.*, c.name AS company_name, p.name AS profile_name FROM monitor_agents a
+  LEFT JOIN monitor_companies c ON c.id = a.company_id LEFT JOIN monitor_profiles p ON p.id = a.profile_id`;
 
 const createService = ({ queryable = db, now = () => Date.now() } = {}) => {
   const q = (sql, params) => queryable.query(sql, params);
@@ -58,8 +59,8 @@ const createService = ({ queryable = db, now = () => Date.now() } = {}) => {
     return agentCrypto.signMessage(decryptConfigSecret(row.signing_private_key_enc), agentCrypto.configMessage(agentId, revision, settings));
   };
 
-  const event = (agentId, kind, { clientId = null, actorId = null, detail = {} } = {}) =>
-    q('INSERT INTO monitor_agent_events (agent_id, kind, client_id, actor_id, detail) VALUES ($1, $2, $3, $4, $5::jsonb)', [agentId, kind, clientId, actorId, JSON.stringify(detail)]);
+  const event = (agentId, kind, { companyId = null, actorId = null, detail = {} } = {}) =>
+    q('INSERT INTO monitor_agent_events (agent_id, kind, company_id, actor_id, detail) VALUES ($1, $2, $3, $4, $5::jsonb)', [agentId, kind, companyId, actorId, JSON.stringify(detail)]);
 
   // ---- profiles ----------------------------------------------------------------------------------------------------------------
   const ensureBuiltinProfiles = async () => {
@@ -121,19 +122,76 @@ const createService = ({ queryable = db, now = () => Date.now() } = {}) => {
   };
   const profileAgents = async (id) => { await getProfile(id); return (await q("SELECT id, display_name, hostname, state FROM monitor_agents WHERE profile_id = $1 ORDER BY lower(coalesce(display_name, hostname))", [id])).rows.map((a) => ({ id: a.id, name: a.display_name || a.hostname, state: a.state })); };
 
+  // ---- companies (own to this module: name + responsible; no link with clients or users) ----------------------------------------
+  const companyRow = async (id) => {
+    if (!UUID.test(String(id))) throw new MonitorError('Empresa não encontrada.', 'MONITOR_COMPANY_NOT_FOUND', 404);
+    const row = (await q('SELECT * FROM monitor_companies WHERE id = $1', [id])).rows[0];
+    if (!row) throw new MonitorError('Empresa não encontrada.', 'MONITOR_COMPANY_NOT_FOUND', 404);
+    return row;
+  };
+  const companyInput = (input) => ({
+    name: text(input?.name, 120, { required: true, label: 'Nome da empresa' }),
+    responsible: text(input?.responsible, 120, { label: 'Responsável' })
+  });
+  const companyNameTaken = async (name, exceptId = null) => (await q('SELECT 1 FROM monitor_companies WHERE lower(name) = lower($1) AND ($2::uuid IS NULL OR id <> $2)', [name, exceptId])).rows.length > 0;
+  const publicCompany = (c) => ({ id: c.id, name: c.name, responsible: c.responsible, agents: c.agents ?? 0, active_links: c.active_links ?? 0, created_at: c.created_at });
+  const listCompanies = async () => (await q(`SELECT c.*, (SELECT COUNT(*) FROM monitor_agents a WHERE a.company_id = c.id)::int AS agents,
+      (SELECT COUNT(*) FROM monitor_enrollment_invites i WHERE i.company_id = c.id AND i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > $1)::int AS active_links
+      FROM monitor_companies c ORDER BY lower(c.name)`, [nowDate()])).rows.map(publicCompany);
+  const createCompany = async (input) => {
+    const data = companyInput(input);
+    if (await companyNameTaken(data.name)) throw new MonitorError('Já existe uma empresa com esse nome.', 'MONITOR_COMPANY_EXISTS', 409);
+    const row = (await q('INSERT INTO monitor_companies (name, responsible) VALUES ($1, $2) RETURNING *', [data.name, data.responsible])).rows[0];
+    return publicCompany(row);
+  };
+  const updateCompany = async (id, input) => {
+    await companyRow(id);
+    const data = companyInput(input);
+    if (await companyNameTaken(data.name, id)) throw new MonitorError('Já existe uma empresa com esse nome.', 'MONITOR_COMPANY_EXISTS', 409);
+    const row = (await q('UPDATE monitor_companies SET name = $2, responsible = $3, updated_at = CURRENT_TIMESTAMP WHERE id = $1 RETURNING *', [id, data.name, data.responsible])).rows[0];
+    return publicCompany(row);
+  };
+  const removeCompany = async (id) => {
+    await companyRow(id);
+    if ((await q('SELECT 1 FROM monitor_agents WHERE company_id = $1 LIMIT 1', [id])).rows.length) throw new MonitorError('Há equipamentos desta empresa. Transfira ou remova os equipamentos antes.', 'MONITOR_COMPANY_IN_USE', 409);
+    await q('DELETE FROM monitor_companies WHERE id = $1', [id]); // its links go with it (ON DELETE CASCADE)
+    return { removed: true };
+  };
+
   // ---- invites and the enrolment window ----------------------------------------------------------------------------------------
-  const createInvite = async ({ label, ttl_minutes: ttl } = {}, actorId = null) => {
+  // An invite is also the "install link": one that names a company (and unit/profile) makes every machine that enrols with it
+  // arrive already linked, so the person installing types nothing. It can serve several machines (max_uses) and is revocable.
+  const createInvite = async (input = {}, actorId = null) => {
+    const { label, ttl_minutes: ttl } = input;
     const minutes = ttl === undefined ? 24 * 60 : ttl;
-    if (!Number.isInteger(minutes) || minutes < 5 || minutes > INVITE_MAX_MINUTES) throw new MonitorError('A validade do convite deve ficar entre 5 minutos e 7 dias.', 'MONITOR_INVITE_TTL');
+    if (!Number.isInteger(minutes) || minutes < 5 || minutes > INVITE_MAX_MINUTES) throw new MonitorError('A validade do convite deve ficar entre 5 minutos e 30 dias.', 'MONITOR_INVITE_TTL');
+    const maxUses = input.max_uses === undefined ? 1 : input.max_uses;
+    if (!Number.isInteger(maxUses) || maxUses < 1 || maxUses > INVITE_MAX_USES) throw new MonitorError(`Informe de 1 a ${INVITE_MAX_USES} usos.`, 'MONITOR_INVITE_USES');
+    const autoApprove = input.auto_approve === undefined ? false : input.auto_approve;
+    if (typeof autoApprove !== 'boolean') throw new MonitorError('Informe se a aprovação é automática.', 'MONITOR_FIELD_INVALID');
+    const companyId = await requireCompany(input.company_id);
+    if (!companyId && (autoApprove || (input.unit !== undefined && input.unit !== null && input.unit !== ''))) throw new MonitorError('Escolha a empresa para usar unidade ou aprovação automática.', 'MONITOR_INVITE_COMPANY');
+    const profileId = input.profile_id ? (await requireActiveProfile(input.profile_id)).id : null;
     const token = agentCrypto.generateInviteToken();
-    const row = (await q('INSERT INTO monitor_enrollment_invites (token_hash, label, expires_at, created_by) VALUES ($1, $2, $3, $4) RETURNING id, expires_at',
-      [agentCrypto.hashInviteToken(token), text(label, 120, { label: 'Descrição' }), new Date(now() + minutes * 60000), actorId])).rows[0];
+    const row = (await q(`INSERT INTO monitor_enrollment_invites (token_hash, label, expires_at, created_by, company_id, unit, profile_id, max_uses, auto_approve)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id, expires_at`,
+      [agentCrypto.hashInviteToken(token), text(label, 120, { label: 'Descrição' }), new Date(now() + minutes * 60000), actorId, companyId, text(input.unit, 120, { label: 'Unidade' }), profileId, maxUses, autoApprove])).rows[0];
     return { id: row.id, token, expires_at: row.expires_at }; // the only time the token exists in clear text
   };
-  const listInvites = async () => (await q(`SELECT i.id, i.label, i.expires_at, i.used_at, i.revoked_at, i.created_at, i.used_by_agent
-      FROM monitor_enrollment_invites i ORDER BY i.created_at DESC LIMIT 100`)).rows.map((i) => ({
-    ...i, status: i.revoked_at ? 'revoked' : i.used_at ? 'used' : new Date(i.expires_at).getTime() <= now() ? 'expired' : 'active'
-  }));
+  const inviteStatus = (i) => (i.revoked_at ? 'revoked' : i.used_at ? 'used' : new Date(i.expires_at).getTime() <= now() ? 'expired' : 'active');
+  const listInvites = async () => (await q(`SELECT i.id, i.label, i.expires_at, i.used_at, i.revoked_at, i.created_at, i.used_by_agent, i.company_id, i.unit, i.profile_id, i.max_uses, i.uses, i.auto_approve,
+      c.name AS company_name, p.name AS profile_name
+      FROM monitor_enrollment_invites i LEFT JOIN monitor_companies c ON c.id = i.company_id LEFT JOIN monitor_profiles p ON p.id = i.profile_id
+      ORDER BY i.created_at DESC LIMIT 100`)).rows.map((i) => ({ ...i, status: inviteStatus(i) }));
+  // What the public install page may learn from a link: only what the person installing needs. Never the responsible, the profile or any id.
+  const installInfo = async (token) => {
+    const gone = () => new MonitorError('Link inválido, expirado ou esgotado.', 'MONITOR_INVITE_INVALID', 404);
+    if (!agentCrypto.looksLikeInviteToken(token)) throw gone();
+    const row = (await q(`SELECT i.expires_at, i.used_at, i.revoked_at, i.max_uses, i.uses, i.unit, c.name AS company_name
+      FROM monitor_enrollment_invites i LEFT JOIN monitor_companies c ON c.id = i.company_id WHERE i.token_hash = $1`, [agentCrypto.hashInviteToken(token)])).rows[0];
+    if (!row || inviteStatus(row) !== 'active') throw gone();
+    return { company_name: row.company_name || null, unit: row.unit || null, expires_at: row.expires_at, uses_left: row.max_uses - row.uses };
+  };
   const revokeInvite = async (id) => {
     if (!UUID.test(String(id))) throw new MonitorError('Convite não encontrado.', 'MONITOR_INVITE_NOT_FOUND', 404);
     const row = (await q('UPDATE monitor_enrollment_invites SET revoked_at = CURRENT_TIMESTAMP WHERE id = $1 AND used_at IS NULL AND revoked_at IS NULL RETURNING id', [id])).rows[0];
@@ -172,13 +230,13 @@ const createService = ({ queryable = db, now = () => Date.now() } = {}) => {
     if (existing) return { agent_id: existing.id, state: existing.state };
     if ((await q("SELECT COUNT(*)::int AS n FROM monitor_agents WHERE state = 'pending'")).rows[0].n >= MAX_PENDING) throw new MonitorError('Há equipamentos demais aguardando aprovação. Tente mais tarde.', 'MONITOR_TOO_MANY_PENDING', 429);
     const agentId = crypto.randomUUID();
-    let inviteId = null; let viaWindow = false;
+    let inviteId = null; let viaWindow = false; let bound = null;
     if (input?.invite !== undefined && input?.invite !== null && input?.invite !== '') {
       if (!agentCrypto.looksLikeInviteToken(input.invite)) throw denyEnrol();
-      const claimed = (await q(`UPDATE monitor_enrollment_invites SET used_at = $2, used_by_agent = $3
-        WHERE token_hash = $1 AND used_at IS NULL AND revoked_at IS NULL AND expires_at > $2 RETURNING id`, [agentCrypto.hashInviteToken(input.invite), nowDate(), agentId])).rows[0];
+      const claimed = (await q(`UPDATE monitor_enrollment_invites SET uses = uses + 1, used_at = CASE WHEN uses + 1 >= max_uses THEN $2::timestamptz ELSE used_at END, used_by_agent = $3
+        WHERE token_hash = $1 AND used_at IS NULL AND revoked_at IS NULL AND expires_at > $2 RETURNING id, company_id, unit, profile_id, auto_approve`, [agentCrypto.hashInviteToken(input.invite), nowDate(), agentId])).rows[0];
       if (!claimed) throw denyEnrol();
-      inviteId = claimed.id;
+      inviteId = claimed.id; bound = claimed;
     } else {
       const claimed = (await q(`UPDATE monitor_settings SET window_remaining = window_remaining - 1, updated_at = CURRENT_TIMESTAMP
         WHERE id = 1 AND window_open_until > $1 AND window_remaining > 0 RETURNING window_remaining`, [nowDate()])).rows[0];
@@ -186,18 +244,24 @@ const createService = ({ queryable = db, now = () => Date.now() } = {}) => {
       viaWindow = true;
     }
     try {
-      await q(`INSERT INTO monitor_agents (id, public_key, key_fingerprint, hostname, os, os_version, agent_version, state, observed_ip, enrolled_via, last_seen_at)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8, $9, $10)`, [agentId, input.public_key, key.fingerprint, ident.hostname, ident.os, ident.os_version, ident.agent_version, observedIp, inviteId, nowDate()]);
+      // An invite that names a company/unit/profile makes the machine arrive already linked (still pending unless the invite auto-approves).
+      await q(`INSERT INTO monitor_agents (id, public_key, key_fingerprint, hostname, os, os_version, agent_version, state, observed_ip, enrolled_via, last_seen_at, company_id, unit, profile_id)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8, $9, $10, $11, $12, $13)`,
+      [agentId, input.public_key, key.fingerprint, ident.hostname, ident.os, ident.os_version, ident.agent_version, observedIp, inviteId, nowDate(), bound?.company_id || null, bound?.unit || null, bound?.profile_id || null]);
     } catch (error) {
       // Give the credential back: a failed enrolment must not burn an invite or a window slot.
-      if (inviteId) await q('UPDATE monitor_enrollment_invites SET used_at = NULL, used_by_agent = NULL WHERE id = $1', [inviteId]);
+      if (inviteId) await q('UPDATE monitor_enrollment_invites SET uses = GREATEST(uses - 1, 0), used_at = NULL, used_by_agent = NULL WHERE id = $1', [inviteId]);
       if (viaWindow) await q('UPDATE monitor_settings SET window_remaining = window_remaining + 1 WHERE id = 1');
       // Same key enrolled concurrently: answer like the idempotent path.
       const again = (await q('SELECT id, state FROM monitor_agents WHERE key_fingerprint = $1', [key.fingerprint])).rows[0];
       if (again) return { agent_id: again.id, state: again.state };
       throw error;
     }
-    await event(agentId, 'enrolled', { detail: { via: inviteId ? 'invite' : 'window', hostname: ident.hostname, os: ident.os } });
+    await event(agentId, 'enrolled', { companyId: bound?.company_id || null, detail: { via: inviteId ? 'invite' : 'window', hostname: ident.hostname, os: ident.os } });
+    if (bound?.auto_approve && bound.company_id) { // the Super Admin chose this when creating the link
+      await approve(agentId, { company_id: bound.company_id, unit: bound.unit, profile_id: bound.profile_id }, null, { auto: true });
+      return { agent_id: agentId, state: 'approved' };
+    }
     return { agent_id: agentId, state: 'pending' };
   };
 
@@ -233,18 +297,18 @@ const createService = ({ queryable = db, now = () => Date.now() } = {}) => {
     if (seq <= Number(agent.last_seq)) {
       if (agent.state === 'approved' && !agent.duplicate_flag) {
         await q("UPDATE monitor_agents SET duplicate_flag = TRUE, state = 'suspended', updated_at = CURRENT_TIMESTAMP WHERE id = $1", [agent.id]);
-        await event(agent.id, 'duplicate_identity', { clientId: agent.client_id, detail: { last_seq: Number(agent.last_seq), seen_seq: seq } });
+        await event(agent.id, 'duplicate_identity', { companyId: agent.company_id, detail: { last_seq: Number(agent.last_seq), seen_seq: seq } });
       }
       return { state: 'suspended', desired_revision: agent.config_revision, duplicate: true };
     }
     const approved = agent.state === 'approved';
     const patch = { hostname: ident.hostname, os: ident.os, os_version: ident.os_version, agent_version: ident.agent_version };
-    if (approved && patch.hostname !== agent.hostname) await event(agent.id, 'hostname_changed', { clientId: agent.client_id, detail: { from: agent.hostname, to: patch.hostname } });
+    if (approved && patch.hostname !== agent.hostname) await event(agent.id, 'hostname_changed', { companyId: agent.company_id, detail: { from: agent.hostname, to: patch.hostname } });
     // Before approval only the minimum identification and presence is kept: no IPs, no apply state.
     let ips = agent.local_ips || [];
     if (approved) {
       const reported = listOfIps(input?.local_ips);
-      if (reported && JSON.stringify(reported) !== JSON.stringify([...(agent.local_ips || [])].sort())) { ips = reported; await event(agent.id, 'ip_changed', { clientId: agent.client_id, detail: { from: agent.local_ips || [], to: reported } }); }
+      if (reported && JSON.stringify(reported) !== JSON.stringify([...(agent.local_ips || [])].sort())) { ips = reported; await event(agent.id, 'ip_changed', { companyId: agent.company_id, detail: { from: agent.local_ips || [], to: reported } }); }
     }
     let applied = agent.applied_revision; let applyState = agent.apply_state; let applyError = agent.apply_error;
     if (approved) {
@@ -258,14 +322,14 @@ const createService = ({ queryable = db, now = () => Date.now() } = {}) => {
         applyState = input.apply_state; applyError = applyState === 'rejected' || applyState === 'failed' ? text(input.apply_error, 255, { label: 'Motivo' }) : null;
       } else if (applied === agent.config_revision) { applyState = 'applied'; applyError = null; }
       else if (applyState === 'applied') applyState = 'waiting';
-      if (applied !== agent.applied_revision) await event(agent.id, 'config_applied', { clientId: agent.client_id, detail: { revision: applied } });
+      if (applied !== agent.applied_revision) await event(agent.id, 'config_applied', { companyId: agent.company_id, detail: { revision: applied } });
     }
     const previousBoot = agent.boot_id;
     await q(`UPDATE monitor_agents SET hostname = $2, os = $3, os_version = $4, agent_version = $5, local_ips = $6::jsonb, observed_ip = $7, boot_id = $8,
         last_seq = $9, last_seen_at = $10, applied_revision = $11, apply_state = $12, apply_error = $13, updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
       [agent.id, patch.hostname, patch.os, patch.os_version, patch.agent_version, JSON.stringify(ips), observedIp, bootId, seq, nowDate(), applied, applyState, applyError]);
-    if (approved && bootId && previousBoot && previousBoot !== bootId) await event(agent.id, 'reboot_detected', { clientId: agent.client_id });
-    if (approved && patch.agent_version && patch.agent_version !== agent.agent_version) await event(agent.id, 'version_changed', { clientId: agent.client_id, detail: { from: agent.agent_version, to: patch.agent_version } });
+    if (approved && bootId && previousBoot && previousBoot !== bootId) await event(agent.id, 'reboot_detected', { companyId: agent.company_id });
+    if (approved && patch.agent_version && patch.agent_version !== agent.agent_version) await event(agent.id, 'version_changed', { companyId: agent.company_id, detail: { from: agent.agent_version, to: patch.agent_version } });
     const reply = { state: agent.state, server_time: nowDate().toISOString() };
     if (agent.state === 'suspended') return reply;
     if (!approved) return reply; // pending: no configuration, no other agent's data, nothing
@@ -291,7 +355,7 @@ const createService = ({ queryable = db, now = () => Date.now() } = {}) => {
     return publicAgent(row, { online: row.state === 'approved' && seen > 0 && now() - seen <= onlineSeconds(row) * 1000 });
   };
   const FILTERS = {
-    all: '', pending: "AND a.state = 'pending'", unlinked: "AND a.state IN ('approved','suspended') AND a.client_id IS NULL",
+    all: '', pending: "AND a.state = 'pending'", unlinked: "AND a.state IN ('approved','suspended') AND a.company_id IS NULL",
     suspended: "AND a.state = 'suspended'", revoked: "AND a.state IN ('revoked','rejected')",
     online: "AND a.state = 'approved' AND a.last_seen_at > $1", offline: "AND a.state = 'approved' AND (a.last_seen_at IS NULL OR a.last_seen_at <= $1)"
   };
@@ -303,21 +367,21 @@ const createService = ({ queryable = db, now = () => Date.now() } = {}) => {
     const params = [new Date(now() - 90 * 1000), needle ? `%${needle.replace(/[\\%_]/g, '\\$&')}%` : null];
     const where = `WHERE $1::timestamptz IS NOT NULL ${FILTERS[filter]} AND ($2::text IS NULL OR lower(coalesce(a.display_name,'')) LIKE $2 OR lower(coalesce(a.hostname,'')) LIKE $2 OR lower(coalesce(c.name,'')) LIKE $2
       OR lower(coalesce(a.unit,'')) LIKE $2 OR lower(coalesce(a.observed_ip,'')) LIKE $2 OR lower(a.local_ips::text) LIKE $2)`;
-    const total = (await q(`SELECT COUNT(*)::int AS n FROM monitor_agents a LEFT JOIN clients c ON c.id = a.client_id ${where}`, params)).rows[0].n;
+    const total = (await q(`SELECT COUNT(*)::int AS n FROM monitor_agents a LEFT JOIN monitor_companies c ON c.id = a.company_id ${where}`, params)).rows[0].n;
     const rows = (await q(`${AGENT_SELECT} ${where} ORDER BY (a.state = 'pending') DESC, lower(coalesce(a.display_name, a.hostname)) LIMIT ${size} OFFSET ${(current - 1) * size}`, params)).rows;
     const counts = (await q("SELECT state, COUNT(*)::int AS n FROM monitor_agents GROUP BY state")).rows.reduce((acc, r) => ({ ...acc, [r.state]: r.n }), {});
     return { agents: rows.map(withPresence), total, page: current, page_size: size, counts };
   };
   const getAgent = async (id) => {
     const row = await getAgentRow(id);
-    const events = (await q('SELECT id, kind, client_id, actor_id, detail, created_at FROM monitor_agent_events WHERE agent_id = $1 ORDER BY created_at DESC, id DESC LIMIT 100', [row.id])).rows;
+    const events = (await q('SELECT id, kind, company_id, actor_id, detail, created_at FROM monitor_agent_events WHERE agent_id = $1 ORDER BY created_at DESC, id DESC LIMIT 100', [row.id])).rows;
     const profile = row.profile_id ? (await q('SELECT settings FROM monitor_profiles WHERE id = $1', [row.profile_id])).rows[0] : null;
     return { ...withPresence(row), overrides: row.overrides, effective_config: row.state === 'approved' || row.state === 'suspended' ? effectiveSettings(profile?.settings || {}, row.overrides) : null, events };
   };
-  const requireClient = async (clientId) => {
-    if (clientId === null || clientId === undefined || clientId === '') return null;
-    if (!UUID.test(String(clientId)) || !(await q('SELECT 1 FROM clients WHERE id = $1', [clientId])).rows.length) throw new MonitorError('Cliente não encontrado.', 'MONITOR_CLIENT_NOT_FOUND', 404);
-    return clientId;
+  const requireCompany = async (companyId) => {
+    if (companyId === null || companyId === undefined || companyId === '') return null;
+    if (!UUID.test(String(companyId)) || !(await q('SELECT 1 FROM monitor_companies WHERE id = $1', [companyId])).rows.length) throw new MonitorError('Empresa não encontrada.', 'MONITOR_COMPANY_NOT_FOUND', 404);
+    return companyId;
   };
   const requireActiveProfile = async (profileId) => {
     await ensureBuiltinProfiles();
@@ -325,30 +389,32 @@ const createService = ({ queryable = db, now = () => Date.now() } = {}) => {
     if (!row.active) throw new MonitorError('O perfil escolhido está desativado.', 'MONITOR_PROFILE_INACTIVE', 409);
     return row;
   };
-  const approve = async (id, input = {}, actorId = null) => {
+  const approve = async (id, input = {}, actorId = null, { auto = false } = {}) => {
     const agent = await getAgentRow(id);
     if (agent.state !== 'pending') throw new MonitorError('Somente equipamentos aguardando aprovação podem ser aprovados.', 'MONITOR_AGENT_STATE', 409);
-    const clientId = await requireClient(input.client_id);
-    const profile = await requireActiveProfile(input.profile_id);
-    const claimed = (await q(`UPDATE monitor_agents SET state = 'approved', display_name = $2, client_id = $3, unit = $4, profile_id = $5, config_revision = 1, applied_revision = 0,
+    // What a link already decided stays unless the Super Admin chooses otherwise.
+    const companyId = await requireCompany(input.company_id === undefined ? agent.company_id : input.company_id);
+    const profile = await requireActiveProfile(input.profile_id || agent.profile_id);
+    const unit = input.unit === undefined ? agent.unit : text(input.unit, 120, { label: 'Unidade' });
+    const claimed = (await q(`UPDATE monitor_agents SET state = 'approved', display_name = $2, company_id = $3, unit = $4, profile_id = $5, config_revision = 1, applied_revision = 0,
         apply_state = 'waiting', approved_at = $6, approved_by = $7, updated_at = CURRENT_TIMESTAMP WHERE id = $1 AND state = 'pending' RETURNING id`,
-      [id, text(input.display_name, 120, { label: 'Nome' }), clientId, text(input.unit, 120, { label: 'Unidade' }), profile.id, nowDate(), actorId])).rows[0];
+      [id, text(input.display_name, 120, { label: 'Nome' }), companyId, unit, profile.id, nowDate(), actorId])).rows[0];
     if (!claimed) throw new MonitorError('Este equipamento já foi decidido por outra pessoa.', 'MONITOR_AGENT_STATE', 409);
-    await event(id, 'approved', { clientId, actorId, detail: { profile: profile.name } });
+    await event(id, 'approved', { companyId, actorId, detail: { profile: profile.name, ...(auto ? { auto: true } : {}) } });
     return getAgent(id);
   };
   const reject = async (id, actorId = null) => {
     const agent = await getAgentRow(id);
     const claimed = (await q("UPDATE monitor_agents SET state = 'rejected', updated_at = CURRENT_TIMESTAMP WHERE id = $1 AND state = 'pending' RETURNING id", [id])).rows[0];
     if (!claimed) throw new MonitorError('Somente equipamentos aguardando aprovação podem ser recusados.', 'MONITOR_AGENT_STATE', 409);
-    await event(id, 'rejected', { clientId: agent.client_id, actorId });
+    await event(id, 'rejected', { companyId: agent.company_id, actorId });
     return getAgent(id);
   };
   const transition = async (id, from, to, kind, actorId, { clearDuplicate = false } = {}) => {
     const agent = await getAgentRow(id);
     const claimed = (await q(`UPDATE monitor_agents SET state = $3, ${clearDuplicate ? 'duplicate_flag = FALSE,' : ''} updated_at = CURRENT_TIMESTAMP WHERE id = $1 AND state = ANY($2::text[]) RETURNING id`, [id, from, to])).rows[0];
     if (!claimed) throw new MonitorError('Esta ação não é possível no estado atual do agente.', 'MONITOR_AGENT_STATE', 409);
-    await event(id, kind, { clientId: agent.client_id, actorId });
+    await event(id, kind, { companyId: agent.company_id, actorId });
     return getAgent(id);
   };
   const suspend = (id, actorId) => transition(id, ['approved'], 'suspended', 'suspended', actorId);
@@ -363,17 +429,17 @@ const createService = ({ queryable = db, now = () => Date.now() } = {}) => {
     const agent = await getAgentRow(id);
     const display = text(name, 120, { label: 'Nome' });
     await q('UPDATE monitor_agents SET display_name = $2, updated_at = CURRENT_TIMESTAMP WHERE id = $1', [id, display]);
-    await event(id, 'renamed', { clientId: agent.client_id, actorId, detail: { from: agent.display_name, to: display } });
+    await event(id, 'renamed', { companyId: agent.company_id, actorId, detail: { from: agent.display_name, to: display } });
     return getAgent(id);
   };
   const link = async (id, input = {}, actorId = null) => {
     const agent = await getAgentRow(id);
     if (!['approved', 'suspended'].includes(agent.state)) throw new MonitorError('Aprove o agente antes de vinculá-lo.', 'MONITOR_AGENT_STATE', 409);
-    const clientId = input.client_id === undefined ? agent.client_id : await requireClient(input.client_id);
+    const companyId = input.company_id === undefined ? agent.company_id : await requireCompany(input.company_id);
     const unit = input.unit === undefined ? agent.unit : text(input.unit, 120, { label: 'Unidade' });
-    await q('UPDATE monitor_agents SET client_id = $2, unit = $3, updated_at = CURRENT_TIMESTAMP WHERE id = $1', [id, clientId, unit]);
+    await q('UPDATE monitor_agents SET company_id = $2, unit = $3, updated_at = CURRENT_TIMESTAMP WHERE id = $1', [id, companyId, unit]);
     // The transfer is written with BOTH customers: the history that already exists keeps pointing at the old one.
-    await event(id, clientId === agent.client_id ? 'unit_changed' : 'transferred', { clientId, actorId, detail: { from_client: agent.client_id, to_client: clientId, from_unit: agent.unit, to_unit: unit } });
+    await event(id, companyId === agent.company_id ? 'unit_changed' : 'transferred', { companyId, actorId, detail: { from_company: agent.company_id, to_company: companyId, from_unit: agent.unit, to_unit: unit } });
     return getAgent(id);
   };
   const setProfile = async (id, profileId, actorId) => {
@@ -382,7 +448,7 @@ const createService = ({ queryable = db, now = () => Date.now() } = {}) => {
     const profile = await requireActiveProfile(profileId);
     effectiveSettings(profile.settings, agent.overrides);
     await q("UPDATE monitor_agents SET profile_id = $2, config_revision = config_revision + 1, apply_state = 'waiting', apply_error = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = $1", [id, profile.id]);
-    await event(id, 'profile_changed', { clientId: agent.client_id, actorId, detail: { profile: profile.name } });
+    await event(id, 'profile_changed', { companyId: agent.company_id, actorId, detail: { profile: profile.name } });
     return getAgent(id);
   };
   const setOverrides = async (id, overrides, actorId) => {
@@ -392,7 +458,7 @@ const createService = ({ queryable = db, now = () => Date.now() } = {}) => {
     const profile = agent.profile_id ? (await q('SELECT settings FROM monitor_profiles WHERE id = $1', [agent.profile_id])).rows[0] : null;
     effectiveSettings(profile?.settings || {}, clean);
     await q("UPDATE monitor_agents SET overrides = $2::jsonb, config_revision = config_revision + 1, apply_state = 'waiting', apply_error = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = $1", [id, JSON.stringify(clean)]);
-    await event(id, 'config_changed', { clientId: agent.client_id, actorId, detail: { keys: Object.keys(clean) } });
+    await event(id, 'config_changed', { companyId: agent.company_id, actorId, detail: { keys: Object.keys(clean) } });
     return getAgent(id);
   };
   // Mass change: previewed first (how many agents, how many would be refused) and applied only with confirmation of the same set.
@@ -423,6 +489,7 @@ const createService = ({ queryable = db, now = () => Date.now() } = {}) => {
 
   return {
     instance, instanceKey, signConfig, ensureBuiltinProfiles, listProfiles, createProfile, updateProfile, duplicateProfile, setProfileActive, profileAgents,
+    listCompanies, createCompany, updateCompany, removeCompany, installInfo,
     createInvite, listInvites, revokeInvite, windowStatus, openWindow, closeWindow, enroll, authenticate, heartbeat,
     listAgents, getAgent, approve, reject, suspend, resume, revoke, rename, link, setProfile, setOverrides, bulkProfile, removeAgent
   };

@@ -51,6 +51,7 @@ const BACKUP_TABLES = Object.freeze([
   'user_mail_notifications',
   'monitor_settings',
   'monitor_profiles',
+  'monitor_companies',
   'monitor_enrollment_invites',
   'monitor_agents',
   'monitor_agent_events'
@@ -86,6 +87,7 @@ const OPTIONAL_BACKUP_TABLES = Object.freeze(new Set([
   'user_mail_notifications',
   'monitor_settings',
   'monitor_profiles',
+  'monitor_companies',
   'monitor_enrollment_invites',
   'monitor_agents',
   'monitor_agent_events'

@@ -10,7 +10,8 @@ const EXEMPT_PATHS = new Set([
   '/api/auth/mfa/setup/confirm',
   '/api/auth/password-reset/request',
   '/api/auth/password-reset/validate',
-  '/api/auth/password-reset/complete'
+  '/api/auth/password-reset/complete',
+  '/api/monitor/agent/install-info'
 ]);
 const deniedMessage = 'Token CSRF inválido ou ausente. Recarregue a página e tente novamente.';
 

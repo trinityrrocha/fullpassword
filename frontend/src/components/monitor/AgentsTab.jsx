@@ -10,7 +10,7 @@ import { AGENT_FILTERS } from '../../utils/monitor';
 import { describeError, formatDateTime } from '../../utils/spfbl';
 import { fieldClass, secondaryButton } from './ui';
 
-export default function AgentsTab({ clients, profiles, refreshKey, onChanged }) {
+export default function AgentsTab({ companies, profiles, refreshKey, onChanged }) {
   const [filter, setFilter] = useState('all');
   const [search, setSearch] = useState('');
   const [query, setQuery] = useState('');
@@ -56,7 +56,7 @@ export default function AgentsTab({ clients, profiles, refreshKey, onChanged }) 
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative w-full max-w-sm">
           <Search className="pointer-events-none absolute left-2.5 top-3 h-4 w-4 text-slate-400" aria-hidden="true" />
-          <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} maxLength={100} autoComplete="off" placeholder="Buscar por nome, hostname, cliente, unidade ou IP" aria-label="Buscar equipamentos" className={`${fieldClass} w-full pl-8`} />
+          <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} maxLength={100} autoComplete="off" placeholder="Buscar por nome, hostname, empresa, unidade ou IP" aria-label="Buscar equipamentos" className={`${fieldClass} w-full pl-8`} />
         </div>
         {selected.length > 0 && <button type="button" className={secondaryButton} onClick={() => setBulk(true)}>Alterar perfil de {selected.length} selecionado(s)</button>}
       </div>
@@ -68,7 +68,7 @@ export default function AgentsTab({ clients, profiles, refreshKey, onChanged }) 
             <tr>
               <th scope="col" className="w-8 p-2"><span className="sr-only">Selecionar</span></th>
               <th scope="col" className="p-2">Status</th><th scope="col" className="p-2">Nome</th><th scope="col" className="p-2">Hostname</th>
-              <th scope="col" className="p-2">Cliente</th><th scope="col" className="p-2">Unidade</th><th scope="col" className="hidden p-2 xl:table-cell">Sistema</th>
+              <th scope="col" className="p-2">Empresa</th><th scope="col" className="p-2">Unidade</th><th scope="col" className="hidden p-2 xl:table-cell">Sistema</th>
               <th scope="col" className="hidden p-2 xl:table-cell">IP local</th><th scope="col" className="hidden p-2 xl:table-cell">IP observado</th>
               <th scope="col" className="hidden p-2 lg:table-cell">Versão</th><th scope="col" className="p-2">Perfil</th><th scope="col" className="p-2">Última comunicação</th>
               <th scope="col" className="p-2"><span className="sr-only">Ações</span></th>
@@ -81,7 +81,7 @@ export default function AgentsTab({ clients, profiles, refreshKey, onChanged }) 
                 <td className="p-2"><StatusBadge agent={a} /></td>
                 <td className="p-2 font-medium">{a.name}</td>
                 <td className="p-2">{a.hostname}</td>
-                <td className="p-2">{a.client_name || '—'}</td>
+                <td className="p-2">{a.company_name || '—'}</td>
                 <td className="p-2">{a.unit || '—'}</td>
                 <td className="hidden p-2 xl:table-cell">{a.os || '—'}</td>
                 <td className="hidden p-2 xl:table-cell">{(a.local_ips || [])[0] || '—'}</td>
@@ -101,8 +101,8 @@ export default function AgentsTab({ clients, profiles, refreshKey, onChanged }) 
         </table>
       </div>
       <PaginationBar label="Equipamentos" page={page} pages={pages} total={total} pageSize={size} onPage={setPage} onPageSize={(s) => { setSize(s); setPage(1); }} />
-      {approving && <ApproveDialog agent={approving} clients={clients} profiles={profiles} onClose={() => setApproving(null)} onDone={() => { setApproving(null); changed(); }} />}
-      {detailId && <AgentDetail agentId={detailId} clients={clients} profiles={profiles} onClose={() => setDetailId(null)} onChanged={changed} onApprove={(a) => { setDetailId(null); setApproving(a); }} />}
+      {approving && <ApproveDialog agent={approving} companies={companies} profiles={profiles} onClose={() => setApproving(null)} onDone={() => { setApproving(null); changed(); }} />}
+      {detailId && <AgentDetail agentId={detailId} companies={companies} profiles={profiles} onClose={() => setDetailId(null)} onChanged={changed} onApprove={(a) => { setDetailId(null); setApproving(a); }} />}
       {bulk && <BulkProfileDialog agentIds={selected} profiles={profiles} onClose={() => setBulk(false)} onDone={() => { setBulk(false); setSelected([]); changed(); }} />}
     </div>
   );
