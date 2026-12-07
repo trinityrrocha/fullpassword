@@ -180,3 +180,36 @@ No detalhe de um equipamento aprovado com o ID do MeshCentral preenchido, o pain
 - O endereço de acesso não é guardado; a auditoria registra só quem abriu, o equipamento, o tipo e se foi com controle.
 - Com **Abrir nesta página** ligado, a tela aparece dentro do FullPassword. Isso exige `frame-src 'self' https://<endereço do MeshCentral>` no `docker/nginx.conf` e `allowedFramingOrigins` no MeshCentral. Sem isso, deixe desligado e a sessão abre em nova aba.
 - Ao encerrar, o painel envia o quadro para `/logout` do MeshCentral, para não deixar uma sessão aberta no navegador. Recomenda-se também um tempo de sessão curto no MeshCentral.
+
+## Instalar o acesso remoto em cada empresa
+
+1. No MeshCentral, crie um **grupo de dispositivos** por empresa (tipo agente). Os dispositivos de uma empresa ficam só no grupo dela.
+2. No grupo, gere o **convite de agente** (Adicionar agente > Link de convite) e copie o endereço (`https://acesso.seudominio.com/agentinvite?c=…`).
+3. No FullPassword (Monitoramento > Empresas > Editar), cole o endereço em **Link de instalação do acesso remoto**. Ele só aceita https com nome de host. Na lista de empresas aparece **Instalar acesso remoto**: é o link que o técnico abre no computador do cliente.
+4. Depois de instalado, copie o ID do dispositivo (`node//…`) do MeshCentral para o detalhe do equipamento no FullPassword. As sessões passam a funcionar.
+
+O agente do MeshCentral é separado do agente de monitoramento do FullPassword. O de monitoramento só mede e reporta; quem executa acesso remoto é o do MeshCentral.
+
+## Operação do servidor MeshCentral (VM separada)
+
+- **Instalação**: Node.js LTS, `npm install meshcentral` em um diretório próprio, executando como serviço com um usuário sem privilégios. Banco: o padrão (NeDB) serve para poucos dispositivos; para mais, MongoDB ou PostgreSQL.
+- **HTTPS**: coloque o MeshCentral atrás de um proxy reverso (nginx) com certificado válido no subdomínio, `TLSOffload` configurado e `trustedProxy` com o IP do proxy. Não exponha a porta interna.
+- **Contas**: `newAccounts: false`, senha forte e segundo fator no administrador, e os dois usuários que o FullPassword usa (visualização e controle) **sem senha utilizável por pessoas**, porque o acesso deles vem só pelo token.
+- **Sessões**: configure um tempo de sessão curto (`sessionTime`) e mantenha a validade do token no FullPassword em poucos minutos.
+- **Backup**: a pasta `meshcentral-data` (inclui `config.json`, certificados do servidor e banco). Sem os certificados os agentes instalados deixam de reconhecer o servidor. Guarde o backup cifrado e fora da VM.
+- **Atualização**: `npm update meshcentral` com backup antes; leia as notas da versão. Os agentes se atualizam sozinhos pelo servidor.
+- **Rotação da chave**: gere uma nova `loginCookieEncryptionKey`, atualize no MeshCentral, reinicie e salve a nova no FullPassword (pede a sua senha). Faça isso também se houver suspeita de vazamento.
+- **Rede**: libere para a internet só a porta HTTPS do proxy; o FullPassword precisa alcançar `https://acesso…/health.ashx` (botão **Testar conexão**).
+
+## Roteiro de teste para quem opera (resultado a enviar, sem senhas, chaves ou links com código)
+
+1. Suba o MeshCentral conforme acima e confirme que `https://acesso…/health.ashx` responde `ok`.
+2. Configure o FullPassword (Monitoramento > Empresas > MeshCentral), clique em **Testar conexão** e confirme "O MeshCentral respondeu".
+3. Crie o grupo e o convite de uma empresa de teste; cole o link na empresa e instale o agente em **um** Windows de teste.
+4. Informe o ID do dispositivo (`node//…`) no equipamento (aprovado) e abra **Ver a tela**: deve pedir a sua senha, e mostrar a tela sem pedir login no MeshCentral.
+5. Abra **Controlar a tela**, **Terminal** e **Arquivos**: devem funcionar só com o usuário de controle.
+6. Feche a sessão e confirme que o MeshCentral não ficou logado (abra `https://acesso…` em outra aba: deve pedir login).
+7. Copie o endereço de uma sessão já usada e abra de novo em janela anônima: **não** deve entrar (uso único).
+8. Com o modo embutido desligado, confirme que abre em nova aba; com ele ligado (e `frame-src` no nginx), que abre dentro do painel.
+9. Suspenda o equipamento no FullPassword: **Ver a tela** deve ser recusado.
+10. Em Auditoria, confira que cada abertura aparece com quem abriu, o equipamento e o tipo, e **sem** endereço ou token.

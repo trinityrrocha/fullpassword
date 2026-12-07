@@ -133,7 +133,8 @@ const MONITOR_STATEMENTS = [
   `ALTER TABLE monitor_settings ADD COLUMN IF NOT EXISTS mesh_user_control VARCHAR(64)`,
   `ALTER TABLE monitor_settings ADD COLUMN IF NOT EXISTS mesh_token_minutes SMALLINT NOT NULL DEFAULT 5 CHECK (mesh_token_minutes BETWEEN 1 AND 30)`,
   `ALTER TABLE monitor_settings ADD COLUMN IF NOT EXISTS mesh_embed BOOLEAN NOT NULL DEFAULT FALSE`,
-  `ALTER TABLE monitor_agents ADD COLUMN IF NOT EXISTS mesh_node_id VARCHAR(80)`
+  `ALTER TABLE monitor_agents ADD COLUMN IF NOT EXISTS mesh_node_id VARCHAR(80)`,
+  `ALTER TABLE monitor_companies ADD COLUMN IF NOT EXISTS remote_install_url VARCHAR(300)`
 ];
 
 const ensureMonitorSchema = async (queryable) => {
