@@ -1,6 +1,6 @@
 # Monitoramento: agentes (FullPassword Monitor Agent)
 
-Módulo **Monitoramento** (`monitor`, desligado por padrão; ativado em Configurações > Módulos). Esta é a base do servidor: registro, aprovação, identidade, heartbeat, perfis e configuração central. O painel (Monitoramento > Agentes) e o agente para Windows (`agent/`, em Go) já existem; telemetria, instalador MSI e atualização do agente vêm em PRs seguintes; o agente para Linux fica para depois.
+Módulo **Monitoramento** (`monitor`, desligado por padrão; ativado em Configurações > Módulos). Esta é a base do servidor: registro, aprovação, identidade, heartbeat, perfis e configuração central. O painel (Monitoramento > Agentes) e o agente para Windows (`agent/`, em Go) já existem; a telemetria (servidor e agente) já existe; os gráficos do painel, o instalador MSI e a atualização automática do agente vêm em PRs seguintes; o agente para Linux fica para depois.
 
 ## Princípios
 
@@ -92,7 +92,7 @@ Página `/monitoring`, só para o Super Admin e só com o módulo ativo (menu la
 - **Inscrição e links**: abre/fecha a janela de inscrição (minutos e vagas) e lista os links com empresa, usos e estado; **Gerar link** (empresa, unidade, perfil, validade, usos e aprovação automática) mostra link e comando uma única vez, e o link pode ser revogado.
 - **Perfis**: lista, cria, duplica, edita (parâmetros em JSON validados pelo servidor), ativa/desativa e mostra os equipamentos que usam cada perfil. Os três perfis iniciais são somente leitura.
 
-Os dados de telemetria chegam pela API acima; a exibição no painel e a coleta no agente vêm nas PRs seguintes. Até lá a seção "Internet e hardware" do detalhe fica como aviso até a fase de coleta.
+O agente já coleta e envia (veja "Telemetria no agente"); a exibição no painel vem na PR seguinte. Até lá a seção "Internet e hardware" do detalhe fica como aviso até a fase de coleta.
 
 ## Agente Windows
 
@@ -104,6 +104,20 @@ Código em `agent/` (veja `agent/README.md`). Resumo do comportamento no protoco
 - Intervalo = `heartbeat_interval` da configuração aplicada (padrão 30 s) com variação de ±10 %; falhas usam espera exponencial de 5 s a 5 min.
 - O JSON canônico em Go é verificado contra um vetor gerado pelo próprio servidor, e a CI executa o binário real contra o servidor real (registro, aprovação, configuração, nova revisão, detecção de clone, revogação).
 
+### Telemetria no agente
+
+Com a configuração aplicada (só agente aprovado), um executor **separado do heartbeat** coleta nos intervalos da configuração (`ping_interval`, `cpu_interval`, `memory_interval`, `disk_interval`, com as chaves `enable_*`), agrega por janela de `telemetry_interval` e envia lotes assinados. Um ping lento ou um envio que falha nunca atrasa a presença.
+
+- **Coletas (v1):** latência, perda e jitter por destino de `ping_targets` (só IPv4; o nome é resolvido no agente), CPU, memória e todos os discos fixos (letras de unidade). Gateways, DNS, HTTPS, interfaces, serviços, IP público, alertas e janelas de manutenção ficam para uma etapa seguinte.
+- **Sem processos externos:** só chamadas diretas ao Windows (`GetSystemTimes`, `GlobalMemoryStatusEx`, `GetDiskFreeSpaceEx`, `IcmpSendEcho`). Nada de `ping.exe`, `wmic`, PowerShell nem contadores de desempenho, cujo texto muda com o idioma. Um teste impede o uso de `os/exec` nesses pacotes. O ping usa `IcmpSendEcho`, que funciona para uma conta de serviço comum (sockets ICMP crus exigiriam administrador).
+- **Fila offline em disco** (`telemetry-queue.json`, regravada de forma atômica): no máximo 5000 amostras e 24 h, descartando as mais antigas; se o arquivo estiver danificado, recomeça vazio. Sai do mais antigo para o mais novo, em até 5 lotes de 200 por rodada e com pausa de 10 s entre rodadas, para um acúmulo grande não virar rajada. Falha de rede usa espera de 5 s a 5 min; `400` descarta o lote (ele nunca será aceito); o reenvio depois de uma resposta perdida é reconhecido pelo servidor (`duplicate`), então cada janela fica gravada **uma vez**.
+- `fpagent selftest` testa cada coleta neste computador, e o serviço registra uma linha `collector check` por coleta ao iniciar. Isso mostra o que funciona **na conta do serviço** (LocalService), não só na do administrador.
+- A CI executa os coletores reais no Windows (inclusive o ping de loopback), confere no serviço instalado que as quatro coletas funcionam como LocalService e roda o binário real contra o servidor real com a telemetria cortada, uma resposta perdida e a volta do enlace.
+
+### Atualização manual do agente
+
+Ainda não há atualização automática. Para trocar o executável: `fpagent uninstall` (**sem** `-purge`), `fpagent install -server https://...` com o novo `fpagent.exe`. A identidade (chave e sequência) fica em `%ProgramData%\FullPassword\Agent`, então o equipamento continua o mesmo, sem convite novo e sem nova aprovação. A CI confere no Windows que a pasta de estado sobrevive à reinstalação sem `-purge` e some com `-purge`; que a identidade é relida da pasta é coberto pelos testes do armazenamento (DPAPI incluído) e do agente. A chave só nasce depois que o agente alcança o servidor pela primeira vez, para fixar a identidade da instalação.. A versão aparece no painel e na CI vem carimbada com o commit (`0.2.0+abc1234`).
+
 ## Fora desta etapa
 
-Notificação de pendentes (sino/e-mail), telemetria e dashboards, instalador MSI e assinatura do executável, atualização do agente, fila offline e agente Linux. O ciclo do serviço (instalar, executar como LocalService, parar, remover) roda num executor Windows da CI; reinicialização do computador, instalação por MSI e queda de energia ainda precisam de teste em máquina real.
+Notificação de pendentes (sino/e-mail), gráficos e visão por empresa no painel, instalador MSI e assinatura do executável, atualização automática do agente e agente Linux. O ciclo do serviço (instalar, executar como LocalService, parar, remover) roda num executor Windows da CI; reinicialização do computador, instalação por MSI e queda de energia ainda precisam de teste em máquina real.

@@ -38,27 +38,46 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          go build -o fpagent.exe ./cmd/fpagent
+          $version = '0.2.0+' + $env:GITHUB_SHA.Substring(0, 7)
+          go build -trimpath -ldflags "-X main.version=$version" -o fpagent.exe ./cmd/fpagent
+          if ((.\fpagent.exe version).Trim() -ne $version) { throw 'the build did not stamp the version' }
+          .\fpagent.exe selftest
+          if ($LASTEXITCODE -ne 0) { throw 'selftest failed: a collector does not work on this machine' }
           .\fpagent.exe install -server https://127.0.0.1:9
-          Start-Sleep -Seconds 10
+          Start-Sleep -Seconds 12
           $svc = Get-Service FullPasswordAgent
           if ($svc.Status -ne 'Running') { throw "service is $($svc.Status)" }
           $log = Join-Path $env:ProgramData 'FullPassword\Agent\logs\agent.log'
           if (-not (Select-String -Path $log -Pattern 'agent starting' -Quiet)) { throw 'the service did not write its log (state folder permissions?)' }
+          # The collectors under the SERVICE account (LocalService), which is not the account that runs the tests.
+          foreach ($c in 'cpu', 'memory', 'disk', 'ping') {
+            if (-not (Select-String -Path $log -Pattern "collector=$c status=ok" -Quiet)) { Get-Content $log | Write-Host; throw "collector $c does not work under the service account" }
+          }
+          $state = Join-Path $env:ProgramData 'FullPassword\Agent'
           icacls (Join-Path $env:ProgramData 'FullPassword\Agent') | Out-String | Write-Host
           .\fpagent.exe status
           .\fpagent.exe stop
           Start-Sleep -Seconds 5
           if ((Get-Service FullPasswordAgent).Status -ne 'Stopped') { throw 'service did not stop' }
+          # Upgrade path (there is no auto-update yet): removing the service WITHOUT -purge and installing again keeps the identity.
+          .\fpagent.exe uninstall
+          if (Get-Service FullPasswordAgent -ErrorAction SilentlyContinue) { throw 'service still registered' }
+          if (-not (Test-Path (Join-Path $state 'config.json')) -or -not (Test-Path (Join-Path $state 'logs\agent.log'))) { throw 'uninstall without -purge removed the state folder' }
+          .\fpagent.exe install -server https://127.0.0.1:9
+          if (-not (Test-Path (Join-Path $state 'config.json'))) { throw 'the state folder is gone after a reinstall' }
+          .\fpagent.exe stop
+          Start-Sleep -Seconds 5
           .\fpagent.exe uninstall -purge
           if (Get-Service FullPasswordAgent -ErrorAction SilentlyContinue) { throw 'service still registered' }
+          if (Test-Path $state) { throw '-purge left the state folder behind' }
       - name: Build the test executable (unsigned)
         working-directory: agent
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $env:CGO_ENABLED = '0'
-          go build -trimpath -o dist/fpagent.exe ./cmd/fpagent
+          $version = '0.2.0+' + $env:GITHUB_SHA.Substring(0, 7)
+          go build -trimpath -ldflags "-X main.version=$version" -o dist/fpagent.exe ./cmd/fpagent
           (Get-FileHash dist/fpagent.exe -Algorithm SHA256).Hash.ToLower() + '  fpagent.exe' | Set-Content -Encoding ascii dist/fpagent.exe.sha256
       - name: Publish the unsigned test executable as a run artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

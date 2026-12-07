@@ -82,7 +82,7 @@ async function run() {
   assert.ok(!first.stderr.includes(invite.body.token), 'the invite never reaches the log');
   let list = await agents();
   assert.equal(list.length, 1); const row = list[0];
-  assert.equal(row.state, 'pending'); assert.equal(row.hostname, os.hostname()); assert.equal(row.agent_version, '0.1.0-dev'); assert.equal(row.os, 'linux');
+  assert.equal(row.state, 'pending'); assert.equal(row.hostname, os.hostname()); assert.equal(row.agent_version, '0.2.0-dev'); assert.equal(row.os, 'linux');
   assert.ok(row.key_fingerprint && (await status()).includes(row.key_fingerprint), 'panel and agent show the same key fingerprint');
   assert.equal(JSON.parse(fs.readFileSync(path.join(stateDir, 'config.json'), 'utf8')).invite, undefined, 'the spent invite is not kept');
   const identity = fs.readFileSync(path.join(stateDir, 'identity.json'), 'utf8');
@@ -105,6 +105,80 @@ async function run() {
   assert.equal((await runAgent()).code, 0); assert.equal((await runAgent()).code, 0);
   detail = (await call('GET', `/api/monitor/agents/${row.id}`, { user: 'admin' })).body;
   assert.equal(detail.applied_revision, detail.config_revision); assert.equal(detail.config_revision, 2); assert.equal(detail.apply_state, 'applied');
+
+  // 3b. Telemetry, for real: the Go agent collects (CPU, memory, disk), aggregates, queues on disk and uploads signed batches.
+  //     A proxy in front of the server breaks ONLY the telemetry endpoint, like a flaky link: the heartbeat keeps working.
+  let mode = 'ok'; const reported = [];
+  const proxy = http.createServer((req, res) => {
+    const chunks = []; req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      const body = Buffer.concat(chunks);
+      if (req.url.endsWith('/telemetry') && mode === 'down') { res.writeHead(503, { 'content-type': 'application/json' }); return res.end('{"error":"unavailable"}'); }
+      const upstream = http.request(base + req.url, { method: req.method, headers: req.headers }, (up) => {
+        const out = []; up.on('data', (c) => out.push(c));
+        up.on('end', () => {
+          const text = Buffer.concat(out);
+          if (req.url.endsWith('/telemetry')) { try { reported.push(JSON.parse(text.toString())); } catch { /* not json */ } }
+          if (req.url.endsWith('/telemetry') && mode === 'lose') return req.socket.destroy(); // the server stored it, the answer never arrives
+          res.writeHead(up.statusCode, up.headers); res.end(text);
+        });
+      });
+      upstream.on('error', () => req.socket.destroy()); upstream.end(body);
+    });
+  });
+  await new Promise((resolve) => proxy.listen(0, '127.0.0.1', resolve));
+  const viaProxy = `http://127.0.0.1:${proxy.address().port}`;
+  const runVia = (url) => runAgent(['-server', url]);
+  const samplesInDb = async () => Number((await pg.query('SELECT COUNT(*)::int AS n FROM monitor_samples WHERE agent_id = $1', [row.id])).rows[0].n);
+  const queueFile = path.join(stateDir, 'telemetry-queue.json');
+  const queued = () => (fs.existsSync(queueFile) ? JSON.parse(fs.readFileSync(queueFile, 'utf8')) : []);
+  const seqOf = async () => (await pg.query('SELECT last_seq FROM monitor_agents WHERE id = $1', [row.id])).rows[0].last_seq;
+
+  // (a) the link to the telemetry endpoint is down: samples wait in the queue on disk, the heartbeat is unaffected
+  mode = 'down';
+  const seqBefore = Number(await seqOf());
+  const dbBefore = await samplesInDb(); // earlier cycles already delivered some (the link was healthy)
+  assert.ok(dbBefore > 0, 'telemetry already flows on a healthy link');
+  let down = await runVia(viaProxy);
+  assert.equal(down.code, 0, down.stderr);
+  assert.equal(await samplesInDb(), dbBefore, 'nothing new reached the server');
+  const firstQueue = queued();
+  const kinds = new Set(firstQueue.map((x) => x.kind));
+  assert.ok(kinds.has('cpu') && kinds.has('memory') && kinds.has('disk'), `queued kinds: ${[...kinds]}`);
+  assert.match(down.stderr, /telemetry not delivered/);
+  assert.equal(Number(await seqOf()), seqBefore + 1, 'the heartbeat still ran, one sequence number per cycle');
+  assert.equal((await call('GET', `/api/monitor/agents/${row.id}`, { user: 'admin' })).body.state, 'approved');
+  await new Promise((r) => setTimeout(r, 1100)); // a new window gets a new timestamp
+  await runVia(viaProxy);
+  assert.ok(queued().length > firstQueue.length, 'the queue keeps growing while offline');
+
+  // (b) the server stores the batch but the answer is lost: the agent keeps it and re-sends later
+  mode = 'lose';
+  await new Promise((r) => setTimeout(r, 1100));
+  await runVia(viaProxy);
+  assert.ok((await samplesInDb()) > dbBefore, 'the server did store it');
+  const afterLost = queued().length;
+  assert.ok(afterLost > 0, 'the agent kept what it could not confirm');
+
+  // (c) the link is back: the backlog drains; the batch that was stored twice is recognised, not duplicated
+  mode = 'ok'; reported.length = 0;
+  await new Promise((r) => setTimeout(r, 1100));
+  const healthy = await runVia(viaProxy);
+  assert.equal(healthy.code, 0, healthy.stderr);
+  assert.equal(queued().length, 0, 'the queue is empty after delivery');
+  assert.ok(reported.some((r) => r.duplicate > 0), `the re-sent batch is reported as known: ${JSON.stringify(reported)}`);
+  const distinct = Number((await pg.query("SELECT COUNT(DISTINCT (kind, target, collected_at))::int AS n FROM monitor_samples WHERE agent_id = $1", [row.id])).rows[0].n);
+  assert.equal(await samplesInDb(), distinct, 'exactly once: no row is stored twice');
+  const stored = (await pg.query('SELECT kind, used_pct, company_id FROM monitor_samples WHERE agent_id = $1', [row.id])).rows;
+  assert.ok(stored.every((x) => x.company_id === id(10)), 'stamped with the company at the time');
+  assert.ok(stored.filter((x) => x.kind === 'memory').every((x) => x.used_pct > 0 && x.used_pct <= 100), 'real memory readings');
+  const seriesRes = await call('GET', `/api/monitor/agents/${row.id}/telemetry?range=1h`, { user: 'admin' });
+  assert.equal(seriesRes.status, 200, seriesRes.text.slice(0, 200));
+  const series = seriesRes.body.series;
+  assert.ok(series.memory.length >= 1 && series.disk['/'].length >= 1 && series.cpu.length >= 1, 'the panel read API returns what the agent sent');
+  assert.equal((await call('GET', `/api/monitor/companies/${id(10)}/overview`, { user: 'admin' })).body.agents[0].metrics.memory_pct > 0, true);
+  await runAgent(['-server', base]); // back to the direct address for the next steps
+  proxy.close();
 
   // 4. A cloned machine: restore an older copy of the state directory -> the sequence goes back -> the server suspends it
   const snapshot = fs.mkdtempSync(path.join(os.tmpdir(), 'fpclone-'));

@@ -13,20 +13,24 @@ import (
 	"os/signal"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"github.com/trinityrrocha/fullpassword/agent/internal/agent"
+	"github.com/trinityrrocha/fullpassword/agent/internal/collect"
 	"github.com/trinityrrocha/fullpassword/agent/internal/signing"
 	"github.com/trinityrrocha/fullpassword/agent/internal/store"
+	"github.com/trinityrrocha/fullpassword/agent/internal/telemetry"
 )
 
 // version is set at build time: go build -ldflags "-X main.version=1.2.3".
-var version = "0.1.0-dev"
+var version = "0.2.0-dev"
 
 const usage = `FullPassword Monitor Agent %s
 
 Uso:
   fpagent run     -server https://monitor.exemplo.com [-invite fpmi_...] [-state-dir DIR]   executa em primeiro plano
   fpagent status  [-state-dir DIR]                                                         mostra a identidade e o estado
+  fpagent selftest                                                                         testa as coletas (CPU, memória, disco, ping) neste computador
   fpagent version
 
 Somente Windows (como administrador):
@@ -51,6 +55,8 @@ func realMain(args []string, stdout, stderr io.Writer) int {
 		err = cmdRun(args[1:], stderr)
 	case "status":
 		err = cmdStatus(args[1:], stdout)
+	case "selftest":
+		err = cmdSelfTest(stdout)
 	case "service":
 		err = cmdService(args[1:])
 	case "install":
@@ -143,7 +149,10 @@ func runAgent(ctx context.Context, st *store.Store, cfg store.Config, allowHTTP 
 		return err
 	}
 	log.Info("agent starting", "version", version, "server", server.String())
-	err = agent.New(st, server, version, log).Run(ctx, cycles)
+	logSelfTest(ctx, log) // what works under THIS account (the service runs as LocalService), visible in the log
+	a := agent.New(st, server, version, log)
+	a.Tel = telemetry.NewRunner(collect.NewSystem(), telemetry.LoadQueue(filepath.Join(st.Dir, "telemetry-queue.json"), time.Now), log)
+	err = a.Run(ctx, cycles)
 	if errors.Is(err, agent.ErrRevoked) {
 		return nil // revoked is an orderly end, not a crash
 	}
@@ -182,6 +191,36 @@ func cmdStatus(args []string, stdout io.Writer) error {
 	fmt.Fprintf(stdout, "Último heartbeat: %s\n", orDash(state.LastHeartbeat))
 	if state.Revoked {
 		fmt.Fprintln(stdout, "Este agente foi revogado no painel e não se comunica mais.")
+	}
+	return nil
+}
+
+// logSelfTest writes one line per collector. A collector that does not work is a diagnosis, never a reason to stop the agent.
+func logSelfTest(ctx context.Context, log *slog.Logger) {
+	for _, c := range collect.SelfTest(ctx, collect.NewSystem()) {
+		status := "ok"
+		if c.Skipped {
+			status = "skipped"
+		} else if !c.OK {
+			status = "unavailable"
+		}
+		log.Info("collector check", "collector", c.Name, "status", status, "detail", c.Detail)
+	}
+}
+
+func cmdSelfTest(stdout io.Writer) error {
+	failed := 0
+	for _, c := range collect.SelfTest(context.Background(), collect.NewSystem()) {
+		mark := "OK "
+		if c.Skipped {
+			mark = "-- "
+		} else if !c.OK {
+			mark, failed = "ERR", failed+1
+		}
+		fmt.Fprintf(stdout, "%s %-7s %s\n", mark, c.Name, c.Detail)
+	}
+	if failed > 0 {
+		return fmt.Errorf("%d coleta(s) não funcionam neste computador", failed)
 	}
 	return nil
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/trinityrrocha/fullpassword/agent/internal/signing"
 	"github.com/trinityrrocha/fullpassword/agent/internal/store"
 	"github.com/trinityrrocha/fullpassword/agent/internal/sysinfo"
+	"github.com/trinityrrocha/fullpassword/agent/internal/telemetry"
 	"github.com/trinityrrocha/fullpassword/agent/internal/validate"
 )
 
@@ -36,7 +37,10 @@ type Agent struct {
 	Log     *slog.Logger
 	Client  *client.Client // optional; built from Server when nil
 	BootID  string
+	// Tel collects and uploads telemetry apart from the heartbeat. Optional: nil means presence only.
+	Tel *telemetry.Runner
 
+	telFor          string
 	instanceChecked bool
 	failures        int
 }
@@ -184,11 +188,44 @@ func (a *Agent) Step(ctx context.Context) (time.Duration, error) {
 	if err := a.Store.SaveState(st); err != nil {
 		return 0, fmt.Errorf("saving state: %w", err)
 	}
+	a.feedTelemetry(st, id, key)
 	a.failures = 0
 	if applied {
 		return 2 * time.Second, nil
 	}
 	return jitter(a.interval(st)), nil
+}
+
+// feedTelemetry hands the runner what it needs: the applied settings while the agent is approved (nil otherwise, which stops collection)
+// and its own client, so the upload never shares state with the heartbeat.
+func (a *Agent) feedTelemetry(st store.State, id store.Identity, key ed25519.PrivateKey) {
+	if a.Tel == nil {
+		return
+	}
+	if st.ServerState != "approved" || st.Applied == nil {
+		a.Tel.SetSettings(nil)
+		return
+	}
+	if a.telFor != id.AgentID {
+		c := client.New(a.Server)
+		c.AgentID, c.Key = id.AgentID, key
+		a.Tel.SetSender(clientSender{c})
+		a.telFor = id.AgentID
+	}
+	set := telemetry.SettingsFrom(st.Applied.Settings)
+	a.Tel.SetSettings(&set)
+}
+
+// clientSender adapts the HTTP client to the runner. A 400 means the batch itself is invalid (it would never be accepted): drop it.
+type clientSender struct{ c *client.Client }
+
+func (s clientSender) Send(ctx context.Context, samples []telemetry.Sample) error {
+	_, err := s.c.Telemetry(ctx, samples)
+	var apiErr *client.APIError
+	if errors.As(err, &apiErr) && apiErr.Status == 400 {
+		return fmt.Errorf("%w: %s", telemetry.ErrRejected, apiErr.Message)
+	}
+	return err
 }
 
 // applyConfig verifies the server signature with the pinned key, re-validates the values and keeps the last valid configuration otherwise.
@@ -263,6 +300,12 @@ func (a *Agent) backoff() time.Duration {
 // Run loops until the context ends (nil) or the server revokes the agent (ErrRevoked). cycles > 0 stops after that many successful cycles, or at the first failure (tests, diagnostics).
 func (a *Agent) Run(ctx context.Context, cycles int) error {
 	done := 0
+	if a.Tel != nil && cycles == 0 {
+		telCtx, stopTel := context.WithCancel(ctx)
+		finished := make(chan struct{})
+		go func() { defer close(finished); a.Tel.Run(telCtx) }()
+		defer func() { stopTel(); <-finished }()
+	}
 	for {
 		wait, err := a.Step(ctx)
 		switch {
@@ -280,6 +323,9 @@ func (a *Agent) Run(ctx context.Context, cycles int) error {
 			a.Log.Warn("cycle failed; trying again", "error", err.Error(), "in", wait.Round(time.Second).String())
 		default:
 			done++
+			if cycles > 0 && a.Tel != nil {
+				a.Tel.Once(ctx) // a bounded run (diagnostics, tests) does not wait for the schedule
+			}
 			if cycles > 0 && done >= cycles {
 				return nil
 			}

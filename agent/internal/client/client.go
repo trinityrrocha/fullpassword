@@ -184,3 +184,21 @@ func (c *Client) Heartbeat(ctx context.Context, in HeartbeatRequest) (HeartbeatR
 	err = c.do(ctx, http.MethodPost, apiBase+"/heartbeat", body, true, &out)
 	return out, err
 }
+
+// TelemetryResponse is the server's account of a batch: stored, already known (a re-send) and refused as invalid.
+type TelemetryResponse struct {
+	Accepted  int `json:"accepted"`
+	Duplicate int `json:"duplicate"`
+	Rejected  int `json:"rejected"`
+}
+
+// Telemetry sends samples (already JSON-ready) in a signed request. It never uses the heartbeat sequence.
+func (c *Client) Telemetry(ctx context.Context, samples any) (TelemetryResponse, error) {
+	body, err := json.Marshal(map[string]any{"samples": samples})
+	if err != nil {
+		return TelemetryResponse{}, err
+	}
+	var out TelemetryResponse
+	err = c.do(ctx, http.MethodPost, apiBase+"/telemetry", body, true, &out)
+	return out, err
+}
