@@ -309,8 +309,8 @@ try {
   mesh.embed = false;
   await dialog.getByRole('button', { name: 'Fechar', exact: true }).click(); await dialog.waitFor({ state: 'detached' });
   await page.getByRole('button', { name: 'Detalhes de PC-2' }).click();
-  const [popup] = await Promise.all([page.waitForEvent('popup'), dialog.getByRole('button', { name: 'Ver a tela' }).click()]);
-  assert.match(popup.url(), /^https:\/\/acesso\.exemplo\.com\//); await popup.close();
+  const [popup] = await Promise.all([context.waitForEvent('page') /* noopener: not reported as a popup */, dialog.getByRole('button', { name: 'Ver a tela' }).click()]);
+  await popup.waitForLoadState(); assert.match(popup.url(), /^https:\/\/acesso\.exemplo\.com\//); await popup.close();
   await dialog.getByRole('button', { name: 'Fechar', exact: true }).click(); await dialog.waitFor({ state: 'detached' });
 
   // enrollment: window + the link list (token is never listed again)
