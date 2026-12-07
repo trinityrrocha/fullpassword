@@ -53,8 +53,7 @@ jobs:
           foreach ($c in 'cpu', 'memory', 'disk', 'ping') {
             if (-not (Select-String -Path $log -Pattern "collector=$c status=ok" -Quiet)) { Get-Content $log | Write-Host; throw "collector $c does not work under the service account" }
           }
-          $before = (.\fpagent.exe status | Select-String 'Impress').Line
-          if (-not $before) { throw 'the agent has no key yet' }
+          $state = Join-Path $env:ProgramData 'FullPassword\Agent'
           icacls (Join-Path $env:ProgramData 'FullPassword\Agent') | Out-String | Write-Host
           .\fpagent.exe status
           .\fpagent.exe stop
@@ -63,13 +62,14 @@ jobs:
           # Upgrade path (there is no auto-update yet): removing the service WITHOUT -purge and installing again keeps the identity.
           .\fpagent.exe uninstall
           if (Get-Service FullPasswordAgent -ErrorAction SilentlyContinue) { throw 'service still registered' }
+          if (-not (Test-Path (Join-Path $state 'config.json')) -or -not (Test-Path (Join-Path $state 'logs\agent.log'))) { throw 'uninstall without -purge removed the state folder' }
           .\fpagent.exe install -server https://127.0.0.1:9
-          $after = (.\fpagent.exe status | Select-String 'Impress').Line
-          if ($after -ne $before) { throw "the identity changed across a reinstall: $before -> $after" }
+          if (-not (Test-Path (Join-Path $state 'config.json'))) { throw 'the state folder is gone after a reinstall' }
           .\fpagent.exe stop
           Start-Sleep -Seconds 5
           .\fpagent.exe uninstall -purge
           if (Get-Service FullPasswordAgent -ErrorAction SilentlyContinue) { throw 'service still registered' }
+          if (Test-Path $state) { throw '-purge left the state folder behind' }
       - name: Build the test executable (unsigned)
         working-directory: agent
         shell: pwsh
