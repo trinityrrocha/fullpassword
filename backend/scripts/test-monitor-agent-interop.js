@@ -230,6 +230,8 @@ async function run() {
   assert.ok(secondRow, 'the computer came back through the new link');
   assert.notEqual(secondRow.id, firstRow.id); assert.equal(secondRow.key_fingerprint, firstRow.key_fingerprint, 'the same key');
   assert.equal(secondRow.state, 'pending'); assert.equal(secondRow.company_id, id(10), 'linked to the company of the new link');
+  const bell = (await pg.query("SELECT metadata FROM system_audit_events WHERE action = 'monitor_agent_pending' ORDER BY created_at DESC, id DESC LIMIT 1")).rows[0];
+  assert.equal(bell.metadata.agent, secondRow.id); assert.equal(bell.metadata.company, 'Empresa A', 'the bell names the company of the link');
   assert.equal((await runAgent([], reDir)).code, 0, 'the next cycle talks to the server with the new identity');
   assert.ok((await call('GET', `/api/monitor/agents/${secondRow.id}`, { user: 'admin' })).body.last_seen_at, 'the server heard it');
   assert.equal((await pg.query("SELECT uses FROM monitor_enrollment_invites WHERE id = $1", [(await pg.query('SELECT id FROM monitor_enrollment_invites WHERE used_by_agent = $1', [secondRow.id])).rows[0].id])).rows[0].uses, 1, 'the new link was used exactly once');

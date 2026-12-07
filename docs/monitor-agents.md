@@ -19,6 +19,8 @@ Módulo **Monitoramento** (`monitor`, desligado por padrão; ativado em Configur
 
 Estados: `pending`, `approved`, `suspended`, `revoked` (final), `rejected`.
 
+**Aviso no sino:** quando uma máquina **nova** se registra e fica aguardando aprovação, o sino de notificações dos Super Admins mostra "Novo equipamento aguardando aprovação" (nome do equipamento e, se o link tinha empresa, a empresa), e o clique abre o Monitoramento. É um evento de auditoria `monitor_agent_pending`, sem token nem chave, com o texto vindo da máquina limitado e sem caracteres de controle. Não toca de novo num reenvio da mesma chave e não toca para equipamentos aprovados automaticamente pelo link. O servidor guarda os dados do aviso só para si: a resposta ao agente continua igual. O aviso por e-mail ainda não existe.
+
 ## Requisições assinadas do agente
 
 Cabeçalhos: `X-FP-Agent` (UUID), `X-FP-Timestamp` (segundos Unix, tolerância de 120 s), `X-FP-Nonce` (Base64url, 16 a 64 caracteres, único por requisição), `X-FP-Signature` (Base64 da assinatura Ed25519 de 64 bytes).

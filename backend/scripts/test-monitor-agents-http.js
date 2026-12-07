@@ -85,6 +85,24 @@ async function run() {
   const enrolled = await call('POST', '/api/monitor/agent/enroll', { body: { public_key: agent.publicKey, hostname: 'PC-1', os: 'windows', os_version: '11', agent_version: '1.0.0', invite: invite.body.token } });
   assert.equal(enrolled.status, 201); assert.equal(enrolled.body.state, 'pending'); assert.deepEqual(enrolled.body.instance, instance.body);
   agent.id = enrolled.body.agent_id;
+  // The new machine rings the bell of the Super Admins once; the enrolling agent learns nothing extra from it
+  assert.equal(enrolled.body.notify, undefined, 'server-only data is never sent back to the agent');
+  assert.equal(JSON.stringify(enrolled.body).includes('company_name'), false);
+  const pendingEvents = async () => (await pg.query("SELECT metadata, ip_address FROM system_audit_events WHERE action = 'monitor_agent_pending'")).rows;
+  assert.equal((await pendingEvents()).length, 1, 'one bell event for the new machine');
+  assert.equal((await pendingEvents())[0].metadata.agent, agent.id); assert.equal((await pendingEvents())[0].metadata.hostname, 'PC-1');
+  const enrolledAgain = await call('POST', '/api/monitor/agent/enroll', { body: { public_key: agent.publicKey, hostname: 'PC-1', os: 'windows', os_version: '11', agent_version: '1.0.0' } });
+  assert.equal(enrolledAgain.body.agent_id, agent.id); assert.equal((await pendingEvents()).length, 1, 'a re-sent enrolment does not ring again');
+  const { formatSecurityNotification, NOTIFICATION_ACTIONS } = require('../src/controllers/securityController');
+  assert.ok(NOTIFICATION_ACTIONS.includes('monitor_agent_pending'));
+  const row = (await pg.query("SELECT id, action, status, user_email, ip_address, metadata, created_at FROM system_audit_events WHERE action = 'monitor_agent_pending'")).rows[0];
+  const shown = formatSecurityNotification(row);
+  assert.equal(shown.title, 'Novo equipamento aguardando aprovação'); assert.match(shown.summary, /^PC-1 se registrou e aguarda a sua decisão\.$/, 'no company: just the machine');
+  assert.match(formatSecurityNotification({ ...row, metadata: { hostname: 'PC-9', company: 'Loja do Zé' } }).summary, /^PC-9 — Loja do Zé se registrou/, 'names the machine and its company');
+  assert.equal(shown.target_url, '/monitoring'); assert.equal(shown.severity, 'warning'); assert.equal(shown.status_label, 'Atenção');
+  // what comes from the machine is shown bounded and without control characters
+  const hostile = formatSecurityNotification({ ...row, metadata: { hostname: 'EVIL\u0007\n' + 'X'.repeat(200), company: 'Loja\r\nA' } });
+  assert.ok(!/[\u0000-\u001f]/.test(hostile.summary) && hostile.summary.length <= 120, hostile.summary);
 
   // Pending heartbeat over HTTP: presence only
   const pending = await beat();

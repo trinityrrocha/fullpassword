@@ -4,6 +4,7 @@ const { requireModuleEnabled } = require('../services/modulesService');
 const { monitorEnrollLimiter, monitorInstallInfoLimiter, monitorAgentLimiter, monitorTelemetryLimiter } = require('../middleware/writeRateLimiters');
 const { getClientIp } = require('../services/clientIpService');
 const { safeLogError } = require('../utils/safeLogger');
+const { recordAuditEvent } = require('../services/auditService');
 
 // Endpoints used by the Monitor Agent itself: no session, no cookie. Authentication is the Ed25519 signature of each request.
 // The body is read RAW (it is part of what the agent signed) and parsed here, so this router must be mounted before the global JSON parser.
@@ -50,7 +51,9 @@ const createAgentRouter = ({ service = null } = {}) => {
   router.post('/enroll', monitorEnrollLimiter, async (req, res) => {
     try {
       const { json } = parseBody(req);
-      const result = await svc().enroll(json, { observedIp: getClientIp(req) });
+      const { notify, ...result } = await svc().enroll(json, { observedIp: getClientIp(req) });
+      // A NEW machine waiting for approval rings the bell of the Super Admins (never for a re-sent enrolment or an auto-approved link).
+      if (notify) await recordAuditEvent({ action: 'monitor_agent_pending', status: 'success', req, metadata: { agent: result.agent_id, hostname: notify.hostname, company: notify.company_name } });
       return res.status(201).json({ ...result, instance: await svc().instance() });
     } catch (error) { return fail(res, error); }
   });

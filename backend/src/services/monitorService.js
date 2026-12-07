@@ -264,7 +264,9 @@ const createService = ({ queryable = db, now = () => Date.now() } = {}) => {
       await approve(agentId, { company_id: bound.company_id, unit: bound.unit, profile_id: bound.profile_id }, null, { auto: true });
       return { agent_id: agentId, state: 'approved' };
     }
-    return { agent_id: agentId, state: 'pending' };
+    // `notify` is for the server only (the route strips it before answering the agent): it feeds the bell of the Super Admins.
+    const company = bound?.company_id ? (await q('SELECT name FROM monitor_companies WHERE id = $1', [bound.company_id])).rows[0] : null;
+    return { agent_id: agentId, state: 'pending', notify: { hostname: ident.hostname, company_name: company?.name || null } };
   };
 
   // ---- signed requests ---------------------------------------------------------------------------------------------------------
