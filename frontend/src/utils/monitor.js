@@ -58,4 +58,5 @@ export const ageLabel = (iso, now = Date.now()) => {
   return `há ${Math.round(secs / 86400)} dias`;
 };
 export const TONE_TEXT = Object.freeze({ green: 'text-emerald-800', amber: 'text-amber-900', red: 'text-red-800', slate: 'text-slate-600' });
-export const TONE_BAR = Object.freeze({ green: 'bg-emerald-600', amber: 'bg-amber-500', red: 'bg-red-600', slate: 'bg-slate-400' });
+// SVG fills (literal class names, so Tailwind generates them), with a lighter shade on the dark theme.
+export const TONE_BAR = Object.freeze({ green: 'fill-emerald-600 dark:fill-emerald-400', amber: 'fill-amber-500 dark:fill-amber-300', red: 'fill-red-600 dark:fill-red-400', slate: 'fill-slate-400' });

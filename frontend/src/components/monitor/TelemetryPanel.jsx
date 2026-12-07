@@ -10,8 +10,12 @@ function Gauge({ label, pct, detail }) {
   return (
     <div className="min-w-0">
       <div className="flex items-baseline justify-between gap-2 text-sm"><span>{label}</span><strong className={`font-semibold ${TONE_TEXT[tone]}`}>{formatPct(pct)}</strong></div>
-      <div className="mt-1 h-2 rounded-full bg-slate-200 dark:bg-slate-700" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct === null || pct === undefined ? undefined : Math.round(pct)}>
-        <div className={`h-2 rounded-full ${TONE_BAR[tone]}`} style={{ width: `${Math.max(0, Math.min(100, pct ?? 0))}%` }} />
+      {/* The bar is SVG (width as an attribute): the app's CSP forbids inline style attributes. */}
+      <div className="mt-1" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct === null || pct === undefined ? undefined : Math.round(pct)}>
+        <svg viewBox="0 0 100 8" preserveAspectRatio="none" className="block h-2 w-full" aria-hidden="true">
+          <rect x="0" y="0" width="100" height="8" rx="4" className="fill-slate-200 dark:fill-slate-700" />
+          <rect x="0" y="0" width={Math.max(0, Math.min(100, pct ?? 0))} height="8" rx="4" className={TONE_BAR[tone]} />
+        </svg>
       </div>
       {detail && <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">{detail}</p>}
     </div>
