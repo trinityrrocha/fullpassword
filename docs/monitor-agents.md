@@ -116,6 +116,12 @@ Com a configuração aplicada (só agente aprovado), um executor **separado do h
 - `fpagent selftest` testa cada coleta neste computador, e o serviço registra uma linha `collector check` por coleta ao iniciar. Isso mostra o que funciona **na conta do serviço** (LocalService), não só na do administrador.
 - A CI executa os coletores reais no Windows (inclusive o ping de loopback), confere no serviço instalado que as quatro coletas funcionam como LocalService e roda o binário real contra o servidor real com a telemetria cortada, uma resposta perdida e a volta do enlace.
 
+### Computador removido do painel
+
+O servidor responde o mesmo `401` para assinatura inválida, relógio errado e identidade que ele **não conhece mais** (equipamento revogado e removido do painel), para não revelar quais agentes existem. Por isso o agente distingue os casos: compara o relógio com o cabeçalho `Date` da resposta e, acima de 100 s de diferença (a janela do servidor é de 120 s), avisa que o relógio do Windows está errado e **não** gasta um link. Com o relógio certo, ele se registra de novo **com a mesma chave** e o link guardado em `install -invite`: o servidor que ainda conhece a chave devolve o mesmo agente, e o que a esqueceu cria um novo, já vinculado à empresa do link e aguardando aprovação. A nova identidade começa limpa (sem a configuração aplicada da anterior). Uma tentativa a cada 10 minutos, para não martelar o servidor. Sem link e com a janela fechada, o log diz que é preciso instalar de novo com um link novo.
+
+O `install` só diz "Registrado" quando o servidor **aceitou** o equipamento (um heartbeat respondido depois da instalação); ter uma identidade guardada em disco não prova nada. Se o equipamento foi revogado (e não removido), ele avisa e indica `uninstall -purge`.
+
 ### Atualização manual do agente
 
 Ainda não há atualização automática. Para trocar o executável: `fpagent uninstall` (**sem** `-purge`), `fpagent install -server https://...` com o novo `fpagent.exe`. A identidade (chave e sequência) fica em `%ProgramData%\FullPassword\Agent`, então o equipamento continua o mesmo, sem convite novo e sem nova aprovação. A CI confere no Windows que a pasta de estado sobrevive à reinstalação sem `-purge` e some com `-purge`; que a identidade é relida da pasta é coberto pelos testes do armazenamento (DPAPI incluído) e do agente. A chave só nasce depois que o agente alcança o servidor pela primeira vez, para fixar a identidade da instalação.. A versão aparece no painel e na CI vem carimbada com o commit (`0.2.0+abc1234`).

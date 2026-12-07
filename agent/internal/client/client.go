@@ -28,6 +28,8 @@ type APIError struct {
 	Code    string
 	Message string
 	State   string
+	// ServerDate is the server's clock as told by the HTTP Date header (zero when absent). It tells a clock problem from an unknown identity.
+	ServerDate time.Time
 }
 
 func (e *APIError) Error() string {
@@ -136,6 +138,9 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, signe
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		apiErr := &APIError{Status: resp.StatusCode}
+		if d, err := http.ParseTime(resp.Header.Get("Date")); err == nil {
+			apiErr.ServerDate = d
+		}
 		var parsed struct {
 			Code    string `json:"code"`
 			Error   string `json:"error"`

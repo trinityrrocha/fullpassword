@@ -136,22 +136,42 @@ func cmdInstall(args []string, stdout io.Writer) error {
 	return nil
 }
 
-// reportEnrollment waits for the service's first registration and says plainly what happened, so a failure is not silent.
+// reportEnrollment waits for the server to ACCEPT this computer (a heartbeat answered after the install began) and says plainly what
+// happened. Having an identity on disk proves nothing: an identity kept from an earlier installation exists even when the server
+// has forgotten it, which is exactly the case this check must not paper over.
 func reportEnrollment(st *store.Store, stateDir string, stdout io.Writer, wait time.Duration) {
+	began := time.Now().Add(-2 * time.Second)
 	deadline := time.Now().Add(wait)
 	for time.Now().Before(deadline) {
-		if id, err := st.LoadIdentity(); err == nil && id.AgentID != "" {
-			fmt.Fprintf(stdout, "Registrado no servidor (agente %s). Ele aparece em Monitoramento > Agentes, em Aguardando aprovação (ou já aprovado, se o link tinha aprovação automática).\n", id.AgentID)
+		state, err := st.LoadState()
+		if err == nil && state.Revoked {
+			fmt.Fprintln(stdout, "Este equipamento foi REVOGADO no painel e não se comunica mais. Para instalar de novo, remova a identidade antiga e use um link novo:")
+			fmt.Fprintln(stdout, "  .\\fpagent.exe uninstall -purge")
 			return
+		}
+		if err == nil && state.ServerState != "" {
+			if at, perr := time.Parse(time.RFC3339, state.LastHeartbeat); perr == nil && at.After(began) {
+				id, _ := st.LoadIdentity()
+				switch state.ServerState {
+				case "approved":
+					fmt.Fprintf(stdout, "Registrado e APROVADO no servidor (agente %s). Ele aparece em Monitoramento > Agentes.\n", id.AgentID)
+				case "suspended":
+					fmt.Fprintf(stdout, "O servidor reconhece este equipamento (agente %s), mas ele está SUSPENSO no painel.\n", id.AgentID)
+				default:
+					fmt.Fprintf(stdout, "Registrado no servidor (agente %s). Ele aparece em Monitoramento > Agentes, em Aguardando aprovação.\n", id.AgentID)
+				}
+				return
+			}
 		}
 		time.Sleep(2 * time.Second)
 	}
-	fmt.Fprintln(stdout, "O serviço está instalado, mas ainda não conseguiu se registrar. Ele continua tentando, com espera crescente de até 5 minutos.")
+	fmt.Fprintln(stdout, "O serviço está instalado, mas o servidor ainda NÃO aceitou este equipamento. Ele continua tentando, com espera crescente de até 5 minutos.")
 	fmt.Fprintln(stdout, "Últimas linhas do log:")
 	for _, line := range tailLines(logPath(stateDir), 8) {
 		fmt.Fprintln(stdout, "  "+line)
 	}
 	fmt.Fprintf(stdout, "Log completo: %s\n", logPath(stateDir))
+	fmt.Fprintln(stdout, "Se o equipamento foi removido do painel antes, o agente tenta se registrar de novo sozinho com o link informado; se isso não resolver, rode uninstall -purge e instale com um link novo.")
 }
 
 func tailLines(path string, n int) []string {

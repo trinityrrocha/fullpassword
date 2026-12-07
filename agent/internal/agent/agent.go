@@ -41,6 +41,7 @@ type Agent struct {
 	Tel *telemetry.Runner
 
 	telFor          string
+	lastReenroll    time.Time
 	instanceChecked bool
 	failures        int
 }
@@ -173,7 +174,7 @@ func (a *Agent) Step(ctx context.Context) (time.Duration, error) {
 			return 0, ErrRevoked
 		}
 		if errors.As(err, &apiErr) && apiErr.Status == 401 {
-			return 0, fmt.Errorf("the server did not accept the signature (is the clock right? was this computer removed from the panel?): %w", err)
+			return a.unauthorized(ctx, &st, id, apiErr)
 		}
 		return 0, err
 	}
@@ -194,6 +195,68 @@ func (a *Agent) Step(ctx context.Context) (time.Duration, error) {
 		return 2 * time.Second, nil
 	}
 	return jitter(a.interval(st)), nil
+}
+
+// maxClockSkew is a little under the server's window (120 s): beyond it the signature fails only because of the clock.
+const maxClockSkew = 100 * time.Second
+
+// unauthorized handles a 401 to a signed request. The server answers the same 401 for a bad signature, a wrong clock and an identity it
+// does not know (the computer was removed from the panel), so the agent tells them apart: it checks its clock against the server's and,
+// when the clock is fine, enrols again with the SAME key. The same key means a server that still knows it answers the same agent, and one that
+// forgot it creates a new one; either way no identity is invented and no invite is used without being asked for.
+func (a *Agent) unauthorized(ctx context.Context, st *store.State, id store.Identity, apiErr *client.APIError) (time.Duration, error) {
+	if !apiErr.ServerDate.IsZero() {
+		skew := time.Since(apiErr.ServerDate)
+		if skew < 0 {
+			skew = -skew
+		}
+		if skew > maxClockSkew {
+			return 0, fmt.Errorf("this computer's clock differs from the server's by %s: fix the date and time of Windows (signed requests are refused beyond 2 minutes)", skew.Round(time.Second))
+		}
+	}
+	if a.lastReenroll.IsZero() || time.Since(a.lastReenroll) >= reenrollEvery {
+		a.lastReenroll = time.Now()
+		switch ok, err := a.reenroll(ctx, st, id); {
+		case err != nil:
+			return 0, fmt.Errorf("the server does not recognise this computer (was it removed from the panel?) and enrolling again failed: %w", err)
+		case ok:
+			return 2 * time.Second, nil
+		}
+	}
+	return 0, errors.New("the server did not accept the signature of this computer; if it was removed from the panel, install again with a new link")
+}
+
+const reenrollEvery = 10 * time.Minute
+
+// reenroll registers the existing key again. It returns true when the server gave this computer a new identity.
+func (a *Agent) reenroll(ctx context.Context, st *store.State, id store.Identity) (bool, error) {
+	cfg, _ := a.Store.LoadConfig()
+	res, err := a.api().Enroll(ctx, client.EnrollRequest{Invite: cfg.Invite, PublicKey: id.PublicKey, Hostname: sysinfo.Hostname(), OS: sysinfo.OSName, OSVersion: sysinfo.OSVersion(), AgentVersion: a.Version})
+	if err != nil {
+		return false, err
+	}
+	if res.Instance.InstanceID != id.InstanceID || res.Instance.PublicKey != id.InstanceKey {
+		return false, errors.New("the installation changed during enrolment; refusing")
+	}
+	if res.AgentID == id.AgentID {
+		return false, nil // the server knows it: the 401 was something else
+	}
+	old := id.AgentID
+	id.AgentID = res.AgentID
+	if err := a.Store.SaveIdentity(id); err != nil {
+		return false, err
+	}
+	// A new identity starts clean: nothing was configured for it yet, and the old applied revision would not match.
+	st.Applied, st.ApplyState, st.ApplyError, st.ServerState, st.LastHeartbeat = nil, "", "", "", ""
+	if err := a.Store.SaveState(*st); err != nil {
+		return false, err
+	}
+	if cfg.Invite != "" {
+		cfg.Invite = ""
+		_ = a.Store.SaveConfig(cfg)
+	}
+	a.Log.Info("the server did not know this computer (removed from the panel?); enrolled again with the same key", "old_agent_id", old, "agent_id", res.AgentID, "fingerprint", signing.Fingerprint(ed25519.PublicKey(mustKey(id.PublicKey))))
+	return true, nil
 }
 
 // feedTelemetry hands the runner what it needs: the applied settings while the agent is approved (nil otherwise, which stops collection)
