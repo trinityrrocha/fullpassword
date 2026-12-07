@@ -1,0 +1,250 @@
+//go:build windows
+
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"time"
+
+	"golang.org/x/sys/windows/svc"
+	"golang.org/x/sys/windows/svc/mgr"
+
+	"github.com/trinityrrocha/fullpassword/agent/internal/logfile"
+	"github.com/trinityrrocha/fullpassword/agent/internal/store"
+)
+
+const (
+	serviceName    = "FullPasswordAgent"
+	serviceDisplay = "FullPassword Monitor Agent"
+	serviceDesc    = "Envia presença e telemetria ao servidor FullPassword por HTTPS. Não abre portas e não executa comandos do servidor."
+)
+
+func defaultStateDir() string {
+	base := os.Getenv("ProgramData")
+	if base == "" {
+		base = `C:\ProgramData`
+	}
+	return filepath.Join(base, "FullPassword", "Agent")
+}
+
+func installDir() string {
+	base := os.Getenv("ProgramFiles")
+	if base == "" {
+		base = `C:\Program Files`
+	}
+	return filepath.Join(base, "FullPassword", "Agent")
+}
+
+// restrictACL leaves the state folder to SYSTEM and Administrators (full) and to the service account (modify), nobody else.
+func restrictACL(dir string) error {
+	out, err := exec.Command("icacls", dir, "/inheritance:r", "/grant:r",
+		"SYSTEM:(OI)(CI)F", "Administrators:(OI)(CI)F", "LOCAL SERVICE:(OI)(CI)M").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("restricting %s: %v: %s", dir, err, out)
+	}
+	return nil
+}
+
+func copyFile(src, dst string) error {
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(dst, data, 0o755)
+}
+
+func cmdInstall(args []string, stdout io.Writer) error {
+	fset := flag.NewFlagSet("install", flag.ContinueOnError)
+	var c commonFlags
+	c.register(fset)
+	if err := fset.Parse(args); err != nil {
+		return err
+	}
+	if c.server == "" {
+		return errors.New("informe -server com o endereço do servidor")
+	}
+	if _, err := store.ValidServerURL(c.server, c.allowHTTPLoopback); err != nil {
+		return err
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	m, err := mgr.Connect()
+	if err != nil {
+		return fmt.Errorf("sem acesso ao gerenciador de serviços (execute como administrador): %w", err)
+	}
+	defer m.Disconnect()
+	if s, err := m.OpenService(serviceName); err == nil {
+		s.Close()
+		return errors.New("o serviço já está instalado; use 'uninstall' antes")
+	}
+	exe := filepath.Join(installDir(), "fpagent.exe")
+	if err := copyFile(self, exe); err != nil {
+		return fmt.Errorf("copiando o programa para %s: %w", installDir(), err)
+	}
+	st, err := openStore(c.stateDir)
+	if err != nil {
+		return err
+	}
+	if err := restrictACL(c.stateDir); err != nil {
+		return err
+	}
+	if _, err := prepare(st, c); err != nil {
+		return err
+	}
+	s, err := m.CreateService(serviceName, exe, mgr.Config{
+		DisplayName: serviceDisplay, Description: serviceDesc, StartType: mgr.StartAutomatic, DelayedAutoStart: true,
+		ServiceStartName: `NT AUTHORITY\LocalService`,
+	}, "service", "-state-dir", c.stateDir)
+	if err != nil {
+		return fmt.Errorf("criando o serviço: %w", err)
+	}
+	defer s.Close()
+	// If the service dies, Windows brings it back: 10 s, 30 s, then every minute; the failure counter resets after a day.
+	_ = s.SetRecoveryActions([]mgr.RecoveryAction{
+		{Type: mgr.ServiceRestart, Delay: 10 * time.Second}, {Type: mgr.ServiceRestart, Delay: 30 * time.Second}, {Type: mgr.ServiceRestart, Delay: time.Minute},
+	}, 86400)
+	if err := s.Start(); err != nil {
+		return fmt.Errorf("serviço criado, mas não iniciou: %w", err)
+	}
+	fmt.Fprintf(stdout, "Serviço %q instalado e iniciado. O equipamento aparece em Monitoramento > Agentes aguardando aprovação.\n", serviceName)
+	return nil
+}
+
+func cmdUninstall(args []string, stdout io.Writer) error {
+	fset := flag.NewFlagSet("uninstall", flag.ContinueOnError)
+	purge := fset.Bool("purge", false, "apaga também identidade, configuração e logs")
+	dir := fset.String("state-dir", defaultStateDir(), "pasta de identidade, estado e logs")
+	if err := fset.Parse(args); err != nil {
+		return err
+	}
+	m, err := mgr.Connect()
+	if err != nil {
+		return fmt.Errorf("sem acesso ao gerenciador de serviços (execute como administrador): %w", err)
+	}
+	defer m.Disconnect()
+	s, err := m.OpenService(serviceName)
+	if err != nil {
+		return errors.New("o serviço não está instalado")
+	}
+	defer s.Close()
+	if status, err := s.Query(); err == nil && status.State != svc.Stopped {
+		_, _ = s.Control(svc.Stop)
+		for i := 0; i < 30; i++ {
+			if st, err := s.Query(); err != nil || st.State == svc.Stopped {
+				break
+			}
+			time.Sleep(time.Second)
+		}
+	}
+	if err := s.Delete(); err != nil {
+		return fmt.Errorf("removendo o serviço: %w", err)
+	}
+	_ = os.RemoveAll(installDir())
+	if *purge {
+		if err := os.RemoveAll(*dir); err != nil {
+			return err
+		}
+		fmt.Fprintln(stdout, "Serviço removido; identidade, configuração e logs apagados.")
+	} else {
+		fmt.Fprintf(stdout, "Serviço removido. A identidade foi mantida em %s (use -purge para apagar).\n", *dir)
+	}
+	return nil
+}
+
+func cmdControl(action string, stdout io.Writer) error {
+	m, err := mgr.Connect()
+	if err != nil {
+		return fmt.Errorf("sem acesso ao gerenciador de serviços (execute como administrador): %w", err)
+	}
+	defer m.Disconnect()
+	s, err := m.OpenService(serviceName)
+	if err != nil {
+		return errors.New("o serviço não está instalado")
+	}
+	defer s.Close()
+	if action == "start" {
+		err = s.Start()
+	} else {
+		_, err = s.Control(svc.Stop)
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(stdout, "ok")
+	return nil
+}
+
+// cmdService is what the Service Control Manager launches.
+func cmdService(args []string) error {
+	fset := flag.NewFlagSet("service", flag.ContinueOnError)
+	dir := fset.String("state-dir", defaultStateDir(), "pasta de identidade, estado e logs")
+	if err := fset.Parse(args); err != nil {
+		return err
+	}
+	return svc.Run(serviceName, &handler{stateDir: *dir})
+}
+
+type handler struct{ stateDir string }
+
+func (h *handler) Execute(_ []string, requests <-chan svc.ChangeRequest, status chan<- svc.Status) (bool, uint32) {
+	const accepted = svc.AcceptStop | svc.AcceptShutdown
+	status <- svc.Status{State: svc.StartPending}
+	w, err := logfile.Open(logPath(h.stateDir))
+	if err != nil {
+		return false, 1
+	}
+	defer w.Close()
+	log := slog.New(slog.NewTextHandler(w, nil))
+	st, err := store.New(h.stateDir, store.DefaultProtector())
+	if err != nil {
+		log.Error("state directory unavailable", "error", err.Error())
+		return false, 2
+	}
+	cfg, err := st.LoadConfig()
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		log.Error("configuration unreadable", "error", err.Error())
+		return false, 3
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- runAgent(ctx, st, cfg, false, log, 0) }()
+	status <- svc.Status{State: svc.Running, Accepts: accepted}
+	for {
+		select {
+		case err := <-done:
+			cancel()
+			if err != nil {
+				log.Error("agent stopped", "error", err.Error())
+				return false, 4
+			}
+			return false, 0
+		case req := <-requests:
+			switch req.Cmd {
+			case svc.Interrogate:
+				status <- req.CurrentStatus
+			case svc.Stop, svc.Shutdown:
+				status <- svc.Status{State: svc.StopPending}
+				cancel()
+				select {
+				case <-done:
+				case <-time.After(15 * time.Second):
+				}
+				return false, 0
+			}
+		}
+	}
+}

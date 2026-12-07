@@ -1,6 +1,6 @@
 # Monitoramento: agentes (FullPassword Monitor Agent)
 
-Módulo **Monitoramento** (`monitor`, desligado por padrão; ativado em Configurações > Módulos). Esta é a base do servidor: registro, aprovação, identidade, heartbeat, perfis e configuração central. O agente para Windows e o painel vêm em PRs seguintes; o agente para Linux fica para depois.
+Módulo **Monitoramento** (`monitor`, desligado por padrão; ativado em Configurações > Módulos). Esta é a base do servidor: registro, aprovação, identidade, heartbeat, perfis e configuração central. O painel (Monitoramento > Agentes) e o agente para Windows (`agent/`, em Go) já existem; telemetria, instalador MSI e atualização do agente vêm em PRs seguintes; o agente para Linux fica para depois.
 
 ## Princípios
 
@@ -70,6 +70,16 @@ Página `/monitoring`, só para o Super Admin e só com o módulo ativo (menu la
 
 Ainda não há dados de telemetria: a seção "Internet e hardware" do detalhe fica como aviso até a fase de coleta.
 
+## Agente Windows
+
+Código em `agent/` (veja `agent/README.md`). Resumo do comportamento no protocolo:
+
+- Primeiro start: gera o par Ed25519, grava a chave **antes** de registrar (uma queda no meio repete com a mesma chave), consulta `GET /instance`, fixa `instance_id` e a chave pública da instalação, e chama `POST /enroll` com o convite (se houver). O convite gasto é apagado do disco.
+- Cada ciclo: incrementa e grava `seq`, envia o heartbeat assinado e, se vier `config`, confere a assinatura do servidor (`fpcfg1\n<agent_id>\n<revisão>\n<JSON canônico>`) com a chave fixada, valida com os mesmos limites do servidor e só então aplica. Recusas ficam como `apply_state: rejected` com o motivo; a última configuração válida continua em uso. Revisão menor que a em uso é recusada.
+- `revoked` (403 `MONITOR_AGENT_REVOKED`): o agente grava o estado e nunca mais se comunica.
+- Intervalo = `heartbeat_interval` da configuração aplicada (padrão 30 s) com variação de ±10 %; falhas usam espera exponencial de 5 s a 5 min.
+- O JSON canônico em Go é verificado contra um vetor gerado pelo próprio servidor, e a CI executa o binário real contra o servidor real (registro, aprovação, configuração, nova revisão, detecção de clone, revogação).
+
 ## Fora desta etapa
 
-Notificação de pendentes (sino/e-mail), telemetria e dashboards, instalador e serviço do Windows, atualização do agente, fila offline e agente Linux. Os testes de instalador, reinicialização e serviço exigem máquinas Windows reais e não são executáveis no ambiente de desenvolvimento atual.
+Notificação de pendentes (sino/e-mail), telemetria e dashboards, instalador MSI e assinatura do executável, atualização do agente, fila offline e agente Linux. O ciclo do serviço (instalar, executar como LocalService, parar, remover) roda num executor Windows da CI; reinicialização do computador, instalação por MSI e queda de energia ainda precisam de teste em máquina real.
