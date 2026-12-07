@@ -284,7 +284,7 @@ try {
   assert.equal(await web.getAttribute('href'), 'https://acesso.exemplo.com/connect/123456789');
   assert.equal(await web.getAttribute('rel'), 'noopener noreferrer'); assert.equal(await web.getAttribute('target'), '_blank');
   // remote session: one click, one single-use login, shown inside the panel
-  assert.equal(await dialog.getByRole('button', { name: 'Terminal' }).count(), 1);
+  await dialog.getByRole('button', { name: 'Terminal' }).waitFor(); // the buttons appear once the MeshCentral settings have loaded
   await dialog.getByRole('button', { name: 'Controlar a tela' }).click();
   const frameEl = page.locator('iframe[title^="Tela remota"]'); await frameEl.waitFor();
   assert.deepEqual(calls.filter((c) => c.path.endsWith('/mesh-session')).map((c) => c.body), [{ view: 'desktop', control: true }]);
