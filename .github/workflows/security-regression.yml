@@ -11,13 +11,47 @@ permissions:
 jobs:
   release-candidate:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [regression, images]
+    needs: [regression, images, agent-windows]
     permissions:
       contents: read
       packages: write
     uses: ./.github/workflows/release.yml
     with:
       expected_revision: ${{ github.sha }}
+  agent-windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5
+        with:
+          go-version-file: agent/go.mod
+          cache: false
+      - name: Monitor Agent tests on Windows (DPAPI, state, protocol)
+        working-directory: agent
+        run: go test -count=1 ./...
+      - name: Windows service smoke (install, run as LocalService, stop, uninstall)
+        working-directory: agent
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          go build -o fpagent.exe ./cmd/fpagent
+          .\fpagent.exe install -server https://127.0.0.1:9
+          Start-Sleep -Seconds 10
+          $svc = Get-Service FullPasswordAgent
+          if ($svc.Status -ne 'Running') { throw "service is $($svc.Status)" }
+          $log = Join-Path $env:ProgramData 'FullPassword\Agent\logs\agent.log'
+          if (-not (Select-String -Path $log -Pattern 'agent starting' -Quiet)) { throw 'the service did not write its log (state folder permissions?)' }
+          icacls (Join-Path $env:ProgramData 'FullPassword\Agent') | Out-String | Write-Host
+          .\fpagent.exe status
+          .\fpagent.exe stop
+          Start-Sleep -Seconds 5
+          if ((Get-Service FullPasswordAgent).Status -ne 'Stopped') { throw 'service did not stop' }
+          .\fpagent.exe uninstall -purge
+          if (Get-Service FullPasswordAgent -ErrorAction SilentlyContinue) { throw 'service still registered' }
   regression:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -32,6 +66,19 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24.21.0
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5
+        with:
+          go-version-file: agent/go.mod
+          cache: false
+      - name: Monitor Agent (Go) vet, race tests and Windows cross-build
+        working-directory: agent
+        run: |
+          go version
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test -race -count=1 ./...
+          GOOS=windows GOARCH=amd64 go vet ./...
+          GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/fpagent
       - run: npm ci
         working-directory: backend
       - run: npm ci
