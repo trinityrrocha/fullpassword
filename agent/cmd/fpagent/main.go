@@ -40,6 +40,7 @@ func main() { os.Exit(realMain(os.Args[1:], os.Stdout, os.Stderr)) }
 func realMain(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprintf(stderr, usage, version)
+		pauseIfDoubleClicked(stderr)
 		return 2
 	}
 	var err error
