@@ -22,6 +22,8 @@ const NOTIFICATION_ACTIONS = [
   'ip_block_denied',
   'ip_blocked',
   'login_failed',
+  // Monitoring: a new machine enrolled and waits for approval.
+  'monitor_agent_pending',
   'mfa_disable_failed',
   'mfa_login_failed',
   'mfa_recovery_code_failed',
@@ -99,6 +101,12 @@ const getNotificationContent = (event) => {
     if (days === 0) return ['Domínio vence hoje', `O domínio vence hoje${where}.`];
     return ['Domínio próximo do vencimento', `O domínio vence em ${days} ${days === 1 ? 'dia' : 'dias'}${where}.`];
   }
+  if (event.action === 'monitor_agent_pending') {
+    // The hostname and the company come from the enrolling machine and from the admin: show them bounded and without control characters.
+    const text = (value, max) => (typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, max) : '');
+    const host = text(event.metadata?.hostname, 60); const company = text(event.metadata?.company, 40);
+    return ['Novo equipamento aguardando aprovação', `${host || 'Um equipamento'}${company ? ` — ${company}` : ''} se registrou e aguarda a sua decisão.`];
+  }
   const contentByAction = {
     backup_export_denied: ['Exportação de backup negada', `A tentativa de exportação foi recusada${context}.`],
     backup_export_failed: ['Falha na exportação de backup', 'O backup não pôde ser exportado.'],
@@ -133,7 +141,7 @@ const formatSecurityNotification = (event) => {
   const [title, summary] = getNotificationContent(event);
   const severity = event.status === 'failed'
     ? 'error'
-    : event.status === 'denied' || event.status === 'blocked' || ['ip_blocked', 'ip_access_blocked', 'domain_manager_expiry_alert'].includes(event.action)
+    : event.status === 'denied' || event.status === 'blocked' || ['ip_blocked', 'ip_access_blocked', 'domain_manager_expiry_alert', 'monitor_agent_pending'].includes(event.action)
       ? 'warning'
       : event.status === 'success'
         ? 'success'
@@ -144,10 +152,12 @@ const formatSecurityNotification = (event) => {
     summary: summary.slice(0, 120),
     created_at: event.created_at,
     severity,
-    status_label: event.action === 'domain_manager_expiry_alert' ? 'Atenção' : STATUS_LABELS[event.status] || 'Informação',
+    status_label: ['domain_manager_expiry_alert', 'monitor_agent_pending'].includes(event.action) ? 'Atenção' : STATUS_LABELS[event.status] || 'Informação',
     // SPFBL events open the module (requests for new requests, audit otherwise); everything else opens the system audit.
     target_url: event.action === 'domain_manager_expiry_alert'
       ? '/domains'
+      : event.action === 'monitor_agent_pending'
+      ? '/monitoring'
       : String(event.action).startsWith('spfbl_')
       ? `/mailreport?tab=${event.action === 'spfbl_review_requested' ? 'requests' : 'audit'}`
       : `/settings?section=audit&audit_action=${encodeURIComponent(event.action)}`
