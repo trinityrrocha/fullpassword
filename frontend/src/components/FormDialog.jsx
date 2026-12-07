@@ -57,7 +57,7 @@ export default function FormDialog({title, description, children, footer, onClos
       if(previous?.isConnected) previous.focus();
     };
   }, [forced]);
-  return <>{createPortal(<div ref={overlay} data-form-dialog onChangeCapture={() => setDirty(true)} className={`fixed inset-0 flex items-center justify-center p-4 ${child ? 'z-[60]' : 'z-50'}`}>
+  return <>{createPortal(<div ref={overlay} data-form-dialog onChangeCapture={(event) => { if (!event.target?.closest?.('[data-ignore-dirty]')) setDirty(true); }} className={`fixed inset-0 flex items-center justify-center p-4 ${child ? 'z-[60]' : 'z-50'}`}>
     <button type="button" tabIndex={-1} aria-hidden="true" data-dialog-backdrop disabled={busy || forced} onClick={requestClose} className="absolute inset-0 z-0 bg-slate-950/70" />
     <section ref={panel} role="dialog" aria-modal="true" aria-labelledby={id} aria-describedby={description ? id+'-description' : undefined} aria-busy={busy} tabIndex={-1} data-modal-panel data-focus-return data-form-dirty={dirty} {...panelAttribute}
       className={`relative z-10 flex max-h-[calc(100dvh-2rem)] w-full ${size === 'xl' ? 'max-w-4xl' : 'max-w-lg'} flex-col overflow-hidden rounded-lg border border-slate-200 bg-white text-left text-slate-900 shadow-xl dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100`}>

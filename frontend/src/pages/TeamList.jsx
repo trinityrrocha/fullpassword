@@ -229,8 +229,15 @@ export default function TeamList() {
     return () => { active = false; };
   }, [user?.is_super_admin]);
 
-  const memberView = paginate(teamMembers, memberPage, memberPageSize);
-  const groupView = paginate(groups, groupPage, groupPageSize);
+  // Search is local (the lists are already loaded): accent- and case-insensitive; users match name, e-mail or group, groups match name or description.
+  const [memberSearch, setMemberSearch] = useState('');
+  const [groupSearch, setGroupSearch] = useState('');
+  const norm = (value) => String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const matches = (query, ...fields) => { const q = norm(query).trim(); return !q || fields.some((field) => norm(field).includes(q)); };
+  const filteredMembers = teamMembers.filter((member) => matches(memberSearch, member.name, member.email, ...(member.groups || []).map((group) => group.name)));
+  const filteredGroups = groups.filter((group) => matches(groupSearch, group.name, group.description));
+  const memberView = paginate(filteredMembers, memberPage, memberPageSize);
+  const groupView = paginate(filteredGroups, groupPage, groupPageSize);
   const showSpfblTab = (editing) => Boolean(user?.is_super_admin && spfblActive && !(editing && editUser.is_super_admin));
   const showDmTab = (editing) => Boolean(user?.is_super_admin && dmActive && !(editing && editUser.is_super_admin));
   // Notifications need at least one of the two modules on, and exist only for an account that already exists (the edit dialog).
@@ -494,6 +501,10 @@ export default function TeamList() {
 
       {activeTab === 'users' && (
         <div className="bg-white shadow rounded-lg overflow-hidden border border-slate-200">
+          <div className="border-b border-slate-200 px-3 py-2">
+            <label htmlFor="member-search" className="sr-only">Pesquisar usuário</label>
+            <input id="member-search" type="search" value={memberSearch} onChange={(event) => { setMemberSearch(event.target.value); setMemberPage(1); }} placeholder="Pesquisar por nome, e-mail ou grupo" className="min-h-10 w-full max-w-md rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500" />
+          </div>
           <div className="overflow-x-auto">
             <table className="min-w-full divide-y divide-slate-200">
               <thead className="bg-slate-50">
@@ -512,7 +523,7 @@ export default function TeamList() {
                       <Loader2 className="w-5 h-5 animate-spin mx-auto mb-2 text-indigo-600" /> Carregando usuários...
                     </td>
                   </tr>
-                ) : teamMembers.length === 0 ? (
+                ) : filteredMembers.length === 0 ? (
                   <tr>
                     <td colSpan="5" className="px-6 py-4 text-center text-sm text-slate-500">Nenhum usuário encontrado.</td>
                   </tr>
@@ -573,6 +584,10 @@ export default function TeamList() {
 
       {activeTab === 'groups' && (
         <div className="bg-white shadow rounded-lg overflow-hidden border border-slate-200">
+          <div className="border-b border-slate-200 px-3 py-2">
+            <label htmlFor="group-search" className="sr-only">Pesquisar grupo</label>
+            <input id="group-search" type="search" value={groupSearch} onChange={(event) => { setGroupSearch(event.target.value); setGroupPage(1); }} placeholder="Pesquisar por nome ou descrição do grupo" className="min-h-10 w-full max-w-md rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500" />
+          </div>
           <div className="overflow-x-auto">
             <table className="min-w-full divide-y divide-slate-200">
               <thead className="bg-slate-50">
@@ -591,7 +606,7 @@ export default function TeamList() {
                       <Loader2 className="w-5 h-5 animate-spin mx-auto mb-2 text-indigo-600" /> Carregando grupos...
                     </td>
                   </tr>
-                ) : groups.length === 0 ? (
+                ) : filteredGroups.length === 0 ? (
                   <tr><td colSpan="5" className="px-6 py-4 text-center text-sm text-slate-500">Nenhum grupo encontrado.</td></tr>
                 ) : groupView.items.map((group) => (
                   <tr key={group.id} className="h-10 hover:bg-slate-50">

@@ -95,7 +95,7 @@ async function run() {
   assert.deepEqual(await service.saveSettings({ digest_times: ['17:00', '08:00', '08:00'], weekly_day: 1, weekly_time: '08:00' }), { digest_times: ['08:00', '17:00'], weekly_day: 1, weekly_time: '08:00' });
 
   // --- Preferences: off by default, and only what the account may receive can be switched on.
-  assert.deepEqual(await service.getUserPrefs(ALICE), { user_id: ALICE, mailreport_enabled: false, reputation_enabled: false, last_digest_at: null, can_mailreport: true, can_reputation: false, active: true });
+  assert.deepEqual(await service.getUserPrefs(ALICE), { user_id: ALICE, mailreport_enabled: false, reputation_enabled: false, last_digest_at: null, can_mailreport: true, can_reputation: false, active: true, mailreport_domains: ['a.example.com'], reputation_domains: [] });
   assert.equal((await service.getUserPrefs(NOACCESS)).can_mailreport, false);
   await assert.rejects(service.saveUserPrefs(ALICE, { mailreport_enabled: true, reputation_enabled: true }), (e) => e.code === 'MAILREPORT_NO_ACCESS', 'no Domain Manager access, no reputation');
   await assert.rejects(service.saveUserPrefs(NOACCESS, { mailreport_enabled: true, reputation_enabled: false }), (e) => e.code === 'MAILREPORT_NO_ACCESS');

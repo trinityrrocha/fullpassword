@@ -87,7 +87,9 @@ const createService = ({ queryable = db, send = emailService.sendEmail, now = Da
       user_id: user.id, mailreport_enabled: row?.mailreport_enabled === true, reputation_enabled: row?.reputation_enabled === true,
       last_digest_at: row?.last_digest_at ? new Date(row.last_digest_at).toISOString() : null,
       can_mailreport: e.mailreport && user.is_active === true, can_reputation: e.reputation && user.is_active === true,
-      active: user.is_active === true
+      active: user.is_active === true,
+      // What the reports of this account cover (names only), so the screens can show it before sending.
+      mailreport_domains: e.mailreportDomains, reputation_domains: e.reputationDomains.map((d) => d.name)
     };
   };
   const saveUserPrefs = async (userId, input) => {

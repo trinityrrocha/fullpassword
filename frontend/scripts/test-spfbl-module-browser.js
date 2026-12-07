@@ -187,6 +187,9 @@ try {
     if (removal && method === 'DELETE') { state.domains = state.domains.filter((d) => d.id !== removal[1]); return json({ removed: true }); }
     if (api === '/spfbl/access' && method === 'GET') return json({ access: state.grants });
     if (api === '/users') return json(state.users);
+    const notifUser = /^\/spfbl\/notifications\/users\/([0-9a-f-]+)(\/send)?$/.exec(api);
+    if (notifUser && notifUser[2] && method === 'POST') { (state.sends = state.sends || []).push({ id: notifUser[1], ...body }); return json({ sent: true, to_masked: 'a***@example.com' }); }
+    if (notifUser && method === 'GET') return json({ notifications: { user_id: notifUser[1], mailreport_enabled: notifUser[1] === uid(2), reputation_enabled: false, can_mailreport: true, can_reputation: false, active: true, mailreport_domains: notifUser[1] === uid(2) ? ['a.example.com', 'b.example.com'] : [], reputation_domains: [] } });
     const access = /^\/spfbl\/access\/([0-9a-f-]+)$/.exec(api);
     if (access && method === 'PUT') {
       if (!reauthGate(route, body, `spfbl_access:${access[1]}`)) return;
@@ -832,6 +835,21 @@ try {
   assert.match(await page.locator('tbody tr td:nth-child(3)').first().innerText(), /^[^@\s]+@…$/, 'the recipient is shown as local@…');
   await shot('history-compact-1280');
   // audit page
+  // ================= Envio de relatórios: pick a user, see the domains, send =================
+  await page.getByRole('button', { name: 'Envio de relatórios' }).click();
+  const sendUser = page.getByLabel('Usuário', { exact: true });
+  await sendUser.selectOption(uid(2));
+  await page.getByText('Domínios do Mail Report (2)').waitFor();
+  await page.getByRole('listitem').filter({ hasText: 'b.example.com' }).first().waitFor();
+  const sendReport = page.getByRole('button', { name: 'Enviar', exact: true });
+  assert.equal(await sendReport.isEnabled(), true);
+  await page.getByLabel('Tipo de relatório').selectOption('weekly');
+  await sendReport.click(); await page.getByRole('status').filter({ hasText: 'Enviado para a***@example.com' }).waitFor();
+  assert.deepEqual(state.sends, [{ id: uid(2), kind: 'weekly' }]);
+  await sendUser.selectOption(uid(3));
+  await page.getByText('Este usuário não tem domínios do Mail Report.').waitFor();
+  assert.equal(await sendReport.isDisabled(), true, 'nothing saved on for this user: blocked');
+  await page.getByText('Ligue e salve ao menos uma notificação').waitFor();
   await page.getByRole('button', { name: 'Auditoria' }).click();
   await page.getByText('3 eventos').waitFor();
   assert.equal(await page.getByRole('table', { name: 'Auditoria do SPFBL' }).locator('tbody tr').count(), 3);
@@ -853,6 +871,7 @@ try {
   await page.goto(`${origin}/__spfbl_fixture?view=page&tab=audit`);
   await page.getByRole('button', { name: 'Dashboard' }).waitFor();
   assert.equal(await page.getByRole('button', { name: 'Auditoria' }).count(), 0, 'no audit tab for ordinary accounts');
+  assert.equal(await page.getByRole('button', { name: 'Envio de relatórios' }).count(), 0, 'no send tab for ordinary accounts');
   assert.equal(await page.getByRole('heading', { name: 'Todos os domínios cadastrados' }).count(), 0);
 
   // ================= 11. Layout regression: one scrollbar, the menu never moves with the wheel =================

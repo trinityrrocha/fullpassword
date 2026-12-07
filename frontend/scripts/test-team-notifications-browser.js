@@ -129,6 +129,31 @@ try {
   await dialog.getByRole('alert').filter({ hasText: 'O servidor de e-mail recusou' }).waitFor();
   await page.keyboard.press('Escape');
 
+  // 5b. choosing another report and sending is not an edit: closing the dialog does not ask to discard; a real edit still does
+  prefs = { ...prefs, mailreport_enabled: true }; sendFail = false;
+  await open(); await editAna(); await dialog.getByRole('tab', { name: 'Notificações' }).click();
+  await dialog.getByLabel('Tipo de relatório').selectOption({ index: 1 });
+  await dialog.getByRole('button', { name: 'Enviar', exact: true }).click(); await dialog.getByRole('status').filter({ hasText: 'Enviado para' }).waitFor();
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'detached' });
+  assert.equal(await page.getByRole('dialog', { name: 'Descartar alterações?' }).count(), 0, 'no discard prompt after only sending a report');
+  await editAna(); await dialog.getByRole('tab', { name: 'Notificações' }).click();
+  await dialog.getByRole('checkbox', { name: /E-mail Report/ }).uncheck();
+  await page.keyboard.press('Escape');
+  await page.getByRole('dialog', { name: 'Descartar alterações?' }).waitFor();
+  await page.getByRole('button', { name: 'Descartar', exact: true }).click(); await dialog.waitFor({ state: 'detached' });
+
+  // 5c. search on the team page: users by name, e-mail or group; groups by name or description
+  await open();
+  const search = page.getByLabel('Pesquisar usuário');
+  await search.fill('INATIVA'); await page.getByText('Inativa Silva').first().waitFor();
+  assert.equal(await page.getByText('Ana Souza').count(), 0, 'filtered by name, case-insensitive');
+  await search.fill('sa@example'); await page.getByText('Super').first().waitFor();
+  assert.equal(await page.getByText('Inativa Silva').count(), 0, 'filtered by e-mail');
+  await search.fill('zzz-none'); await page.getByText('Nenhum usuário encontrado.').waitFor();
+  await search.fill('');
+  await page.getByText('Ana Souza').first().waitFor();
+
   // 6. module off: no tab; an ordinary admin never sees it
   moduleOn = false; await open(); await editAna();
   assert.equal(await dialog.getByRole('tab', { name: 'Notificações' }).count(), 0);
