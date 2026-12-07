@@ -33,6 +33,8 @@ module.exports = {
   setRemote: action('monitor_agent_remote_changed', (req, s) => s.setRemote(req.params.id, req.body, req.user.id), { meta: (req) => ({ ...target(req), set: Boolean(req.body?.remote_id) }) }),
   getMeshSettings: action(null, (_req, s) => s.getMeshSettings()),
   setMeshSettings: action('monitor_mesh_settings_changed', (req, s) => s.setMeshSettings(req.body), { meta: (req) => ({ fields: Object.keys(req.body || {}).filter((k) => ['base_url', 'login_key', 'clear_key', 'domain', 'user_view', 'user_control', 'token_minutes', 'embed'].includes(k)) }) }),
+  // The answer carries a single-use login URL: never audited, never logged. The audit records who opened what, not the address.
+  openMeshSession: action('monitor_mesh_session_opened', (req, s) => s.createMeshSession(req.params.id, req.body, req.user.id), { meta: (req) => ({ ...target(req), view: typeof req.body?.view === 'string' ? req.body.view.slice(0, 12) : null, control: req.body?.control === true }) }),
   testMesh: action('monitor_mesh_tested', (_req, s) => s.testMesh(), { meta: (_req, result) => ({ ok: Boolean(result?.ok) }) }),
   setMeshNode: action('monitor_agent_mesh_node_changed', (req, s) => s.setMeshNode(req.params.id, req.body, req.user.id), { meta: (req) => ({ ...target(req), set: Boolean(req.body?.mesh_node_id) }) }),
   agentTelemetry: action(null, (req, s) => s.agentTelemetry(req.params.id, req.query.range)),
