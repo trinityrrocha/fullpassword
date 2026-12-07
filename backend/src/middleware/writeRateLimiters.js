@@ -122,6 +122,23 @@ const spfblActionLimiter = createWriteRateLimiter({
 });
 
 // Each manual lookup contacts a registry and the domain's own server: bounded per account/IP, on top of the per-domain cooldown.
+// Monitor Agent enrolment is unauthenticated: tight, per client address.
+const monitorEnrollLimiter = createWriteRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  keyPrefix: 'monitor-enroll',
+  code: 'MONITOR_ENROLL_RATE_LIMITED',
+  message: 'Muitas tentativas de registro. Aguarde alguns minutos.'
+});
+// Heartbeats: per agent (several agents can share one office address), generous for a 10 s interval plus retries.
+const monitorAgentLimiter = createWriteRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  limit: 400,
+  code: 'MONITOR_AGENT_RATE_LIMITED',
+  message: 'Muitas requisições do agente.',
+  keyGenerator: (req) => `monitor-agent:${String(req.get('x-fp-agent') || '').slice(0, 36)}:${getClientIpRateLimitKey(req)}`
+});
+
 const domainManagerLookupLimiter = createWriteRateLimiter({
   windowMs: 15 * 60 * 1000,
   limit: 40,
@@ -177,6 +194,8 @@ module.exports = {
   domainManagerSyncLimiter,
   spfblActionLimiter,
   domainManagerLookupLimiter,
+  monitorEnrollLimiter,
+  monitorAgentLimiter,
   passwordResetRequestIpLimiter,
   passwordResetRequestLimiter,
   passwordResetValidateLimiter,

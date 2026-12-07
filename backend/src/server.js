@@ -143,6 +143,8 @@ app.use(
   vaultRoutes
 );
 app.use('/api/crypto', vaultWriteLimiter, enforceContentLength(18 * 1024 * 1024, { jsonOnly: true }), express.json({limit:18 * 1024 * 1024}), require('./routes/vaultCryptoRoutes'));
+// Monitor Agent endpoints read the raw body (it is part of the signature) and must come BEFORE the global JSON parser.
+app.use('/api/monitor/agent', require('./routes/monitorAgentRoutes'));
 app.use('/api', enforceContentLength(DEFAULT_JSON_LIMIT_BYTES, { jsonOnly: true }), defaultJsonParser);
 
 // Configuração das rotas da API
@@ -156,6 +158,7 @@ app.use('/api/cloud-backup', cloudBackupRoutes);
 app.use('/api/spfbl', require('./routes/spfblRoutes'));
 app.use('/api/domain-manager', require('./routes/domainManagerRoutes'));
 app.use('/api/dashboard', require('./routes/dashboardRoutes'));
+app.use('/api/monitor', require('./routes/monitorRoutes'));
 // JSON 404 instead of Express's HTML page, which names the framework.
 app.use('/api', function apiNotFound(_req, res) { res.status(404).json({ error: 'Rota não encontrada' }); });
 

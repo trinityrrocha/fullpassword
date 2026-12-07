@@ -1,0 +1,434 @@
+const crypto = require('node:crypto');
+const net = require('node:net');
+const db = require('../config/database');
+const { encryptConfigSecret, decryptConfigSecret } = require('./configSecretCrypto');
+const agentCrypto = require('./monitorAgentCrypto');
+const { BUILTIN_PROFILES, ConfigInvalid, validateSettings, effectiveSettings } = require('./monitorProfiles');
+
+class MonitorError extends Error {
+  constructor(message, code = 'MONITOR_INVALID', statusCode = 400, extra = {}) { super(message); this.name = 'MonitorError'; this.code = code; this.statusCode = statusCode; Object.assign(this, extra); }
+}
+
+const API_VERSION = 1;
+const MAX_PENDING = 200;
+const INVITE_MAX_MINUTES = 7 * 24 * 60;
+const WINDOW_MAX_MINUTES = 120;
+const WINDOW_MAX_ENROLLMENTS = 50;
+const NONCE_RETENTION_MS = 10 * 60 * 1000;
+const STATES = ['pending', 'approved', 'suspended', 'revoked', 'rejected'];
+const PAGE_SIZES = [20, 40, 100];
+const APPLY_STATES = ['applying', 'applied', 'rejected', 'failed'];
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const text = (value, max, { required = false, label = 'Campo' } = {}) => {
+  if (value === undefined || value === null || value === '') { if (required) throw new MonitorError(`${label} é obrigatório.`, 'MONITOR_FIELD_REQUIRED'); return null; }
+  if (typeof value !== 'string') throw new MonitorError(`${label} inválido.`, 'MONITOR_FIELD_INVALID');
+  const trimmed = value.trim().replace(/[\u0000-\u001f\u007f]/g, '');
+  if (!trimmed) { if (required) throw new MonitorError(`${label} é obrigatório.`, 'MONITOR_FIELD_REQUIRED'); return null; }
+  if (trimmed.length > max) throw new MonitorError(`${label} passa de ${max} caracteres.`, 'MONITOR_FIELD_INVALID');
+  return trimmed;
+};
+const publicAgent = (row, extra = {}) => ({
+  id: row.id, state: row.state, hostname: row.hostname, display_name: row.display_name, name: row.display_name || row.hostname,
+  os: row.os, os_version: row.os_version, agent_version: row.agent_version, client_id: row.client_id, client_name: row.client_name || null,
+  unit: row.unit, profile_id: row.profile_id, profile_name: row.profile_name || null, config_revision: row.config_revision, applied_revision: row.applied_revision,
+  apply_state: row.apply_state, apply_error: row.apply_error, local_ips: row.local_ips || [], observed_ip: row.observed_ip, last_seen_at: row.last_seen_at,
+  duplicate_flag: row.duplicate_flag === true, created_at: row.created_at, approved_at: row.approved_at, key_fingerprint: row.key_fingerprint, ...extra
+});
+const AGENT_SELECT = `SELECT a.*, c.name AS client_name, p.name AS profile_name FROM monitor_agents a
+  LEFT JOIN clients c ON c.id = a.client_id LEFT JOIN monitor_profiles p ON p.id = a.profile_id`;
+
+const createService = ({ queryable = db, now = () => Date.now() } = {}) => {
+  const q = (sql, params) => queryable.query(sql, params);
+  const nowDate = () => new Date(now());
+
+  // ---- instance identity (the key the agents pin) -------------------------------------------------------------------------------
+  const instanceKey = async () => {
+    let row = (await q('SELECT instance_id, signing_public_key, signing_private_key_enc FROM monitor_settings WHERE id = 1')).rows[0];
+    if (!row) { await q('INSERT INTO monitor_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING'); row = (await q('SELECT instance_id, signing_public_key, signing_private_key_enc FROM monitor_settings WHERE id = 1')).rows[0]; }
+    if (row.signing_public_key && row.signing_private_key_enc) return row;
+    const pair = agentCrypto.generateSigningKeyPair();
+    // First writer wins: a concurrent instance that lost the race reads the winner's key.
+    await q('UPDATE monitor_settings SET signing_public_key = $1, signing_private_key_enc = $2 WHERE id = 1 AND signing_public_key IS NULL', [pair.publicKey, encryptConfigSecret(pair.privateKeyPem)]);
+    return (await q('SELECT instance_id, signing_public_key, signing_private_key_enc FROM monitor_settings WHERE id = 1')).rows[0];
+  };
+  const instance = async () => { const row = await instanceKey(); return { api_version: API_VERSION, instance_id: row.instance_id, public_key: row.signing_public_key }; };
+  const signConfig = async (agentId, revision, settings) => {
+    const row = await instanceKey();
+    return agentCrypto.signMessage(decryptConfigSecret(row.signing_private_key_enc), agentCrypto.configMessage(agentId, revision, settings));
+  };
+
+  const event = (agentId, kind, { clientId = null, actorId = null, detail = {} } = {}) =>
+    q('INSERT INTO monitor_agent_events (agent_id, kind, client_id, actor_id, detail) VALUES ($1, $2, $3, $4, $5::jsonb)', [agentId, kind, clientId, actorId, JSON.stringify(detail)]);
+
+  // ---- profiles ----------------------------------------------------------------------------------------------------------------
+  const ensureBuiltinProfiles = async () => {
+    for (const profile of BUILTIN_PROFILES) {
+      await q(`INSERT INTO monitor_profiles (slug, name, description, builtin, settings) VALUES ($1, $2, $3, TRUE, $4::jsonb) ON CONFLICT (slug) DO NOTHING`,
+        [profile.slug, profile.name, profile.description, JSON.stringify(validateSettings(profile.settings))]);
+    }
+  };
+  const listProfiles = async () => {
+    await ensureBuiltinProfiles();
+    const rows = (await q(`SELECT p.*, (SELECT COUNT(*) FROM monitor_agents a WHERE a.profile_id = p.id AND a.state IN ('approved','suspended'))::int AS agents
+      FROM monitor_profiles p ORDER BY p.builtin DESC, p.name`)).rows;
+    return rows.map((p) => ({ id: p.id, slug: p.slug, name: p.name, description: p.description, builtin: p.builtin, active: p.active, settings: p.settings, agents: p.agents }));
+  };
+  const getProfile = async (id) => {
+    if (!UUID.test(String(id))) throw new MonitorError('Perfil não encontrado.', 'MONITOR_PROFILE_NOT_FOUND', 404);
+    const row = (await q('SELECT * FROM monitor_profiles WHERE id = $1', [id])).rows[0];
+    if (!row) throw new MonitorError('Perfil não encontrado.', 'MONITOR_PROFILE_NOT_FOUND', 404);
+    return row;
+  };
+  const profileInput = (input) => ({
+    name: text(input?.name, 80, { required: true, label: 'Nome do perfil' }),
+    description: text(input?.description, 255, { label: 'Descrição' }),
+    settings: validateSettings(input?.settings ?? {})
+  });
+  const nameTaken = async (name, exceptId = null) => (await q('SELECT 1 FROM monitor_profiles WHERE lower(name) = lower($1) AND ($2::uuid IS NULL OR id <> $2)', [name, exceptId])).rows.length > 0;
+  const createProfile = async (input) => {
+    const data = profileInput(input);
+    if (await nameTaken(data.name)) throw new MonitorError('Já existe um perfil com esse nome.', 'MONITOR_PROFILE_EXISTS', 409);
+    const row = (await q('INSERT INTO monitor_profiles (name, description, settings) VALUES ($1, $2, $3::jsonb) RETURNING id', [data.name, data.description, JSON.stringify(data.settings)])).rows[0];
+    return (await listProfiles()).find((p) => p.id === row.id);
+  };
+  // A new revision for every agent that runs this profile: they pick it up on their next heartbeat.
+  const bumpAgents = async (where, params) => q(`UPDATE monitor_agents SET config_revision = config_revision + 1, apply_state = 'waiting', apply_error = NULL, updated_at = CURRENT_TIMESTAMP WHERE state IN ('approved','suspended') AND ${where}`, params);
+  const updateProfile = async (id, input) => {
+    const current = await getProfile(id);
+    if (current.builtin) throw new MonitorError('Os perfis iniciais não podem ser editados. Duplique o perfil para personalizar.', 'MONITOR_PROFILE_BUILTIN', 409);
+    const data = profileInput(input);
+    if (await nameTaken(data.name, id)) throw new MonitorError('Já existe um perfil com esse nome.', 'MONITOR_PROFILE_EXISTS', 409);
+    // Every agent using it must still end with a valid whole configuration (overrides included).
+    const users = (await q("SELECT id, overrides FROM monitor_agents WHERE profile_id = $1 AND state IN ('approved','suspended')", [id])).rows;
+    for (const agent of users) effectiveSettings(data.settings, agent.overrides);
+    await q('UPDATE monitor_profiles SET name = $2, description = $3, settings = $4::jsonb, updated_at = CURRENT_TIMESTAMP WHERE id = $1', [id, data.name, data.description, JSON.stringify(data.settings)]);
+    await bumpAgents('profile_id = $1', [id]);
+    return (await listProfiles()).find((p) => p.id === id);
+  };
+  const duplicateProfile = async (id, name) => {
+    const source = await getProfile(id);
+    const copyName = text(name, 80) || `${source.name} (cópia)`;
+    return createProfile({ name: copyName, description: source.description, settings: source.settings });
+  };
+  const setProfileActive = async (id, active) => {
+    const current = await getProfile(id);
+    if (typeof active !== 'boolean') throw new MonitorError('Informe se o perfil fica ativo.', 'MONITOR_FIELD_INVALID');
+    if (current.builtin && !active) throw new MonitorError('Os perfis iniciais não podem ser desativados.', 'MONITOR_PROFILE_BUILTIN', 409);
+    if (!active && (await q("SELECT 1 FROM monitor_agents WHERE profile_id = $1 AND state IN ('approved','suspended') LIMIT 1", [id])).rows.length) throw new MonitorError('Há agentes usando este perfil. Troque o perfil deles antes de desativar.', 'MONITOR_PROFILE_IN_USE', 409);
+    await q('UPDATE monitor_profiles SET active = $2, updated_at = CURRENT_TIMESTAMP WHERE id = $1', [id, active]);
+    return (await listProfiles()).find((p) => p.id === id);
+  };
+  const profileAgents = async (id) => { await getProfile(id); return (await q("SELECT id, display_name, hostname, state FROM monitor_agents WHERE profile_id = $1 ORDER BY lower(coalesce(display_name, hostname))", [id])).rows.map((a) => ({ id: a.id, name: a.display_name || a.hostname, state: a.state })); };
+
+  // ---- invites and the enrolment window ----------------------------------------------------------------------------------------
+  const createInvite = async ({ label, ttl_minutes: ttl } = {}, actorId = null) => {
+    const minutes = ttl === undefined ? 24 * 60 : ttl;
+    if (!Number.isInteger(minutes) || minutes < 5 || minutes > INVITE_MAX_MINUTES) throw new MonitorError('A validade do convite deve ficar entre 5 minutos e 7 dias.', 'MONITOR_INVITE_TTL');
+    const token = agentCrypto.generateInviteToken();
+    const row = (await q('INSERT INTO monitor_enrollment_invites (token_hash, label, expires_at, created_by) VALUES ($1, $2, $3, $4) RETURNING id, expires_at',
+      [agentCrypto.hashInviteToken(token), text(label, 120, { label: 'Descrição' }), new Date(now() + minutes * 60000), actorId])).rows[0];
+    return { id: row.id, token, expires_at: row.expires_at }; // the only time the token exists in clear text
+  };
+  const listInvites = async () => (await q(`SELECT i.id, i.label, i.expires_at, i.used_at, i.revoked_at, i.created_at, i.used_by_agent
+      FROM monitor_enrollment_invites i ORDER BY i.created_at DESC LIMIT 100`)).rows.map((i) => ({
+    ...i, status: i.revoked_at ? 'revoked' : i.used_at ? 'used' : new Date(i.expires_at).getTime() <= now() ? 'expired' : 'active'
+  }));
+  const revokeInvite = async (id) => {
+    if (!UUID.test(String(id))) throw new MonitorError('Convite não encontrado.', 'MONITOR_INVITE_NOT_FOUND', 404);
+    const row = (await q('UPDATE monitor_enrollment_invites SET revoked_at = CURRENT_TIMESTAMP WHERE id = $1 AND used_at IS NULL AND revoked_at IS NULL RETURNING id', [id])).rows[0];
+    if (!row) throw new MonitorError('Convite não encontrado ou já utilizado.', 'MONITOR_INVITE_NOT_FOUND', 404);
+    return { revoked: true };
+  };
+  const windowStatus = async () => {
+    const row = (await q('SELECT window_open_until, window_remaining FROM monitor_settings WHERE id = 1')).rows[0];
+    const open = Boolean(row?.window_open_until) && new Date(row.window_open_until).getTime() > now() && row.window_remaining > 0;
+    return { open, open_until: open ? row.window_open_until : null, remaining: open ? row.window_remaining : 0 };
+  };
+  const openWindow = async ({ minutes, max } = {}) => {
+    if (!Number.isInteger(minutes) || minutes < 1 || minutes > WINDOW_MAX_MINUTES) throw new MonitorError(`A janela deve durar de 1 a ${WINDOW_MAX_MINUTES} minutos.`, 'MONITOR_WINDOW_INVALID');
+    if (!Number.isInteger(max) || max < 1 || max > WINDOW_MAX_ENROLLMENTS) throw new MonitorError(`Informe de 1 a ${WINDOW_MAX_ENROLLMENTS} inscrições.`, 'MONITOR_WINDOW_INVALID');
+    await instanceKey();
+    await q('UPDATE monitor_settings SET window_open_until = $1, window_remaining = $2, updated_at = CURRENT_TIMESTAMP WHERE id = 1', [new Date(now() + minutes * 60000), max]);
+    return windowStatus();
+  };
+  const closeWindow = async () => { await q('UPDATE monitor_settings SET window_open_until = NULL, window_remaining = 0, updated_at = CURRENT_TIMESTAMP WHERE id = 1'); return windowStatus(); };
+
+  // ---- enrolment ---------------------------------------------------------------------------------------------------------------
+  const identification = (input) => ({
+    hostname: text(input?.hostname, 255, { required: true, label: 'Nome do equipamento' }),
+    os: text(input?.os, 40, { label: 'Sistema operacional' }),
+    os_version: text(input?.os_version, 120, { label: 'Versão do sistema' }),
+    agent_version: text(input?.agent_version, 40, { label: 'Versão do agente' })
+  });
+  const denyEnrol = () => new MonitorError('Convite inválido, expirado ou inscrições fechadas.', 'MONITOR_ENROLL_DENIED', 403);
+
+  // The agent proves nothing yet: it is created PENDING and receives nothing until a Super Admin approves it. Same key twice = same agent.
+  const enroll = async (input, { observedIp = null } = {}) => {
+    const key = agentCrypto.parsePublicKey(input?.public_key);
+    if (!key) throw new MonitorError('Chave pública inválida.', 'MONITOR_KEY_INVALID');
+    const ident = identification(input);
+    const existing = (await q('SELECT id, state FROM monitor_agents WHERE key_fingerprint = $1', [key.fingerprint])).rows[0];
+    if (existing) return { agent_id: existing.id, state: existing.state };
+    if ((await q("SELECT COUNT(*)::int AS n FROM monitor_agents WHERE state = 'pending'")).rows[0].n >= MAX_PENDING) throw new MonitorError('Há equipamentos demais aguardando aprovação. Tente mais tarde.', 'MONITOR_TOO_MANY_PENDING', 429);
+    const agentId = crypto.randomUUID();
+    let inviteId = null; let viaWindow = false;
+    if (input?.invite !== undefined && input?.invite !== null && input?.invite !== '') {
+      if (!agentCrypto.looksLikeInviteToken(input.invite)) throw denyEnrol();
+      const claimed = (await q(`UPDATE monitor_enrollment_invites SET used_at = $2, used_by_agent = $3
+        WHERE token_hash = $1 AND used_at IS NULL AND revoked_at IS NULL AND expires_at > $2 RETURNING id`, [agentCrypto.hashInviteToken(input.invite), nowDate(), agentId])).rows[0];
+      if (!claimed) throw denyEnrol();
+      inviteId = claimed.id;
+    } else {
+      const claimed = (await q(`UPDATE monitor_settings SET window_remaining = window_remaining - 1, updated_at = CURRENT_TIMESTAMP
+        WHERE id = 1 AND window_open_until > $1 AND window_remaining > 0 RETURNING window_remaining`, [nowDate()])).rows[0];
+      if (!claimed) throw denyEnrol();
+      viaWindow = true;
+    }
+    try {
+      await q(`INSERT INTO monitor_agents (id, public_key, key_fingerprint, hostname, os, os_version, agent_version, state, observed_ip, enrolled_via, last_seen_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8, $9, $10)`, [agentId, input.public_key, key.fingerprint, ident.hostname, ident.os, ident.os_version, ident.agent_version, observedIp, inviteId, nowDate()]);
+    } catch (error) {
+      // Give the credential back: a failed enrolment must not burn an invite or a window slot.
+      if (inviteId) await q('UPDATE monitor_enrollment_invites SET used_at = NULL, used_by_agent = NULL WHERE id = $1', [inviteId]);
+      if (viaWindow) await q('UPDATE monitor_settings SET window_remaining = window_remaining + 1 WHERE id = 1');
+      // Same key enrolled concurrently: answer like the idempotent path.
+      const again = (await q('SELECT id, state FROM monitor_agents WHERE key_fingerprint = $1', [key.fingerprint])).rows[0];
+      if (again) return { agent_id: again.id, state: again.state };
+      throw error;
+    }
+    await event(agentId, 'enrolled', { detail: { via: inviteId ? 'invite' : 'window', hostname: ident.hostname, os: ident.os } });
+    return { agent_id: agentId, state: 'pending' };
+  };
+
+  // ---- signed requests ---------------------------------------------------------------------------------------------------------
+  const unauthorized = () => new MonitorError('Requisição do agente não autorizada.', 'MONITOR_AGENT_UNAUTHORIZED', 401);
+  // Order: format, clock, agent, signature, and only THEN the nonce (so unauthenticated callers cannot fill the nonce table).
+  const authenticate = async ({ agentId, timestamp, nonce, signature, method, path, rawBody }) => {
+    if (!UUID.test(String(agentId || '')) || !agentCrypto.NONCE_PATTERN.test(String(nonce || '')) || !agentCrypto.timestampInWindow(timestamp, now())) throw unauthorized();
+    const agent = (await q('SELECT * FROM monitor_agents WHERE id = $1', [agentId])).rows[0];
+    if (!agent) throw unauthorized();
+    const key = agentCrypto.parsePublicKey(agent.public_key);
+    if (!key || !agentCrypto.verifySignature(key.key, agentCrypto.canonicalRequest({ method, path, timestamp, nonce, body: rawBody }), signature)) throw unauthorized();
+    const fresh = (await q('INSERT INTO monitor_agent_nonces (agent_id, nonce, seen_at) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING RETURNING nonce', [agent.id, nonce, nowDate()])).rows[0];
+    if (!fresh) throw unauthorized();
+    if (Math.random() < 0.02) await q('DELETE FROM monitor_agent_nonces WHERE seen_at < $1', [new Date(now() - NONCE_RETENTION_MS)]);
+    if (agent.state === 'revoked' || agent.state === 'rejected') throw new MonitorError('Identidade do agente revogada.', 'MONITOR_AGENT_REVOKED', 403, { agentState: agent.state });
+    return agent;
+  };
+
+  // ---- heartbeat ---------------------------------------------------------------------------------------------------------------
+  const listOfIps = (value) => {
+    if (value === undefined) return null;
+    if (!Array.isArray(value) || value.length > 16 || !value.every((ip) => typeof ip === 'string' && net.isIP(ip))) throw new MonitorError('Lista de IPs inválida.', 'MONITOR_FIELD_INVALID');
+    return [...new Set(value)].sort();
+  };
+  const heartbeat = async (agent, input, { observedIp = null } = {}) => {
+    const ident = identification({ hostname: input?.hostname ?? agent.hostname, os: input?.os ?? agent.os, os_version: input?.os_version ?? agent.os_version, agent_version: input?.agent_version ?? agent.agent_version });
+    const seq = input?.seq;
+    if (!Number.isSafeInteger(seq) || seq < 0) throw new MonitorError('Sequência inválida.', 'MONITOR_FIELD_INVALID');
+    const bootId = text(input?.boot_id, 64, { label: 'Identificador de boot' });
+    // The sequence only ever grows. A valid signature with a sequence that went BACK means two machines use one identity (a cloned VM) or a restore:
+    // suspend it and let a person decide, instead of letting both feed the same record.
+    if (seq <= Number(agent.last_seq)) {
+      if (agent.state === 'approved' && !agent.duplicate_flag) {
+        await q("UPDATE monitor_agents SET duplicate_flag = TRUE, state = 'suspended', updated_at = CURRENT_TIMESTAMP WHERE id = $1", [agent.id]);
+        await event(agent.id, 'duplicate_identity', { clientId: agent.client_id, detail: { last_seq: Number(agent.last_seq), seen_seq: seq } });
+      }
+      return { state: 'suspended', desired_revision: agent.config_revision, duplicate: true };
+    }
+    const approved = agent.state === 'approved';
+    const patch = { hostname: ident.hostname, os: ident.os, os_version: ident.os_version, agent_version: ident.agent_version };
+    if (approved && patch.hostname !== agent.hostname) await event(agent.id, 'hostname_changed', { clientId: agent.client_id, detail: { from: agent.hostname, to: patch.hostname } });
+    // Before approval only the minimum identification and presence is kept: no IPs, no apply state.
+    let ips = agent.local_ips || [];
+    if (approved) {
+      const reported = listOfIps(input?.local_ips);
+      if (reported && JSON.stringify(reported) !== JSON.stringify([...(agent.local_ips || [])].sort())) { ips = reported; await event(agent.id, 'ip_changed', { clientId: agent.client_id, detail: { from: agent.local_ips || [], to: reported } }); }
+    }
+    let applied = agent.applied_revision; let applyState = agent.apply_state; let applyError = agent.apply_error;
+    if (approved) {
+      const reportedRevision = input?.applied_revision;
+      if (reportedRevision !== undefined) {
+        if (!Number.isInteger(reportedRevision) || reportedRevision < 0 || reportedRevision > agent.config_revision) throw new MonitorError('Revisão informada inválida.', 'MONITOR_FIELD_INVALID');
+        applied = reportedRevision;
+      }
+      if (input?.apply_state !== undefined) {
+        if (!APPLY_STATES.includes(input.apply_state)) throw new MonitorError('Estado de aplicação inválido.', 'MONITOR_FIELD_INVALID');
+        applyState = input.apply_state; applyError = applyState === 'rejected' || applyState === 'failed' ? text(input.apply_error, 255, { label: 'Motivo' }) : null;
+      } else if (applied === agent.config_revision) { applyState = 'applied'; applyError = null; }
+      else if (applyState === 'applied') applyState = 'waiting';
+      if (applied !== agent.applied_revision) await event(agent.id, 'config_applied', { clientId: agent.client_id, detail: { revision: applied } });
+    }
+    const previousBoot = agent.boot_id;
+    await q(`UPDATE monitor_agents SET hostname = $2, os = $3, os_version = $4, agent_version = $5, local_ips = $6::jsonb, observed_ip = $7, boot_id = $8,
+        last_seq = $9, last_seen_at = $10, applied_revision = $11, apply_state = $12, apply_error = $13, updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
+      [agent.id, patch.hostname, patch.os, patch.os_version, patch.agent_version, JSON.stringify(ips), observedIp, bootId, seq, nowDate(), applied, applyState, applyError]);
+    if (approved && bootId && previousBoot && previousBoot !== bootId) await event(agent.id, 'reboot_detected', { clientId: agent.client_id });
+    if (approved && patch.agent_version && patch.agent_version !== agent.agent_version) await event(agent.id, 'version_changed', { clientId: agent.client_id, detail: { from: agent.agent_version, to: patch.agent_version } });
+    const reply = { state: agent.state, server_time: nowDate().toISOString() };
+    if (agent.state === 'suspended') return reply;
+    if (!approved) return reply; // pending: no configuration, no other agent's data, nothing
+    reply.desired_revision = agent.config_revision;
+    if (applied !== agent.config_revision) {
+      const profile = agent.profile_id ? (await q('SELECT settings FROM monitor_profiles WHERE id = $1', [agent.profile_id])).rows[0] : null;
+      const settings = effectiveSettings(profile?.settings || {}, agent.overrides || {});
+      reply.config = { revision: agent.config_revision, settings, signature: await signConfig(agent.id, agent.config_revision, settings) };
+    }
+    return reply;
+  };
+
+  // ---- administration ----------------------------------------------------------------------------------------------------------
+  const getAgentRow = async (id) => {
+    if (!UUID.test(String(id))) throw new MonitorError('Agente não encontrado.', 'MONITOR_AGENT_NOT_FOUND', 404);
+    const row = (await q(`${AGENT_SELECT} WHERE a.id = $1`, [id])).rows[0];
+    if (!row) throw new MonitorError('Agente não encontrado.', 'MONITOR_AGENT_NOT_FOUND', 404);
+    return row;
+  };
+  const onlineSeconds = (row) => Math.max(90, 3 * Number(row.heartbeat_interval || 30));
+  const withPresence = (row) => {
+    const seen = row.last_seen_at ? new Date(row.last_seen_at).getTime() : 0;
+    return publicAgent(row, { online: row.state === 'approved' && seen > 0 && now() - seen <= onlineSeconds(row) * 1000 });
+  };
+  const FILTERS = {
+    all: '', pending: "AND a.state = 'pending'", unlinked: "AND a.state IN ('approved','suspended') AND a.client_id IS NULL",
+    suspended: "AND a.state = 'suspended'", revoked: "AND a.state IN ('revoked','rejected')",
+    online: "AND a.state = 'approved' AND a.last_seen_at > $1", offline: "AND a.state = 'approved' AND (a.last_seen_at IS NULL OR a.last_seen_at <= $1)"
+  };
+  const listAgents = async ({ filter = 'all', search = '', page = 1, page_size: pageSize = 20 } = {}) => {
+    if (!Object.prototype.hasOwnProperty.call(FILTERS, filter)) throw new MonitorError('Filtro inválido.', 'MONITOR_FILTER_INVALID');
+    const size = PAGE_SIZES.includes(Number(pageSize)) ? Number(pageSize) : 20;
+    const current = Math.max(1, Number.parseInt(page, 10) || 1);
+    const needle = String(search || '').trim().slice(0, 80).toLowerCase();
+    const params = [new Date(now() - 90 * 1000), needle ? `%${needle.replace(/[\\%_]/g, '\\$&')}%` : null];
+    const where = `WHERE $1::timestamptz IS NOT NULL ${FILTERS[filter]} AND ($2::text IS NULL OR lower(coalesce(a.display_name,'')) LIKE $2 OR lower(coalesce(a.hostname,'')) LIKE $2 OR lower(coalesce(c.name,'')) LIKE $2
+      OR lower(coalesce(a.unit,'')) LIKE $2 OR lower(coalesce(a.observed_ip,'')) LIKE $2 OR lower(a.local_ips::text) LIKE $2)`;
+    const total = (await q(`SELECT COUNT(*)::int AS n FROM monitor_agents a LEFT JOIN clients c ON c.id = a.client_id ${where}`, params)).rows[0].n;
+    const rows = (await q(`${AGENT_SELECT} ${where} ORDER BY (a.state = 'pending') DESC, lower(coalesce(a.display_name, a.hostname)) LIMIT ${size} OFFSET ${(current - 1) * size}`, params)).rows;
+    const counts = (await q("SELECT state, COUNT(*)::int AS n FROM monitor_agents GROUP BY state")).rows.reduce((acc, r) => ({ ...acc, [r.state]: r.n }), {});
+    return { agents: rows.map(withPresence), total, page: current, page_size: size, counts };
+  };
+  const getAgent = async (id) => {
+    const row = await getAgentRow(id);
+    const events = (await q('SELECT id, kind, client_id, actor_id, detail, created_at FROM monitor_agent_events WHERE agent_id = $1 ORDER BY created_at DESC, id DESC LIMIT 100', [row.id])).rows;
+    const profile = row.profile_id ? (await q('SELECT settings FROM monitor_profiles WHERE id = $1', [row.profile_id])).rows[0] : null;
+    return { ...withPresence(row), overrides: row.overrides, effective_config: row.state === 'approved' || row.state === 'suspended' ? effectiveSettings(profile?.settings || {}, row.overrides) : null, events };
+  };
+  const requireClient = async (clientId) => {
+    if (clientId === null || clientId === undefined || clientId === '') return null;
+    if (!UUID.test(String(clientId)) || !(await q('SELECT 1 FROM clients WHERE id = $1', [clientId])).rows.length) throw new MonitorError('Cliente não encontrado.', 'MONITOR_CLIENT_NOT_FOUND', 404);
+    return clientId;
+  };
+  const requireActiveProfile = async (profileId) => {
+    await ensureBuiltinProfiles();
+    const row = profileId ? await getProfile(profileId) : (await q("SELECT * FROM monitor_profiles WHERE slug = 'padrao'")).rows[0];
+    if (!row.active) throw new MonitorError('O perfil escolhido está desativado.', 'MONITOR_PROFILE_INACTIVE', 409);
+    return row;
+  };
+  const approve = async (id, input = {}, actorId = null) => {
+    const agent = await getAgentRow(id);
+    if (agent.state !== 'pending') throw new MonitorError('Somente equipamentos aguardando aprovação podem ser aprovados.', 'MONITOR_AGENT_STATE', 409);
+    const clientId = await requireClient(input.client_id);
+    const profile = await requireActiveProfile(input.profile_id);
+    const claimed = (await q(`UPDATE monitor_agents SET state = 'approved', display_name = $2, client_id = $3, unit = $4, profile_id = $5, config_revision = 1, applied_revision = 0,
+        apply_state = 'waiting', approved_at = $6, approved_by = $7, updated_at = CURRENT_TIMESTAMP WHERE id = $1 AND state = 'pending' RETURNING id`,
+      [id, text(input.display_name, 120, { label: 'Nome' }), clientId, text(input.unit, 120, { label: 'Unidade' }), profile.id, nowDate(), actorId])).rows[0];
+    if (!claimed) throw new MonitorError('Este equipamento já foi decidido por outra pessoa.', 'MONITOR_AGENT_STATE', 409);
+    await event(id, 'approved', { clientId, actorId, detail: { profile: profile.name } });
+    return getAgent(id);
+  };
+  const reject = async (id, actorId = null) => {
+    const agent = await getAgentRow(id);
+    const claimed = (await q("UPDATE monitor_agents SET state = 'rejected', updated_at = CURRENT_TIMESTAMP WHERE id = $1 AND state = 'pending' RETURNING id", [id])).rows[0];
+    if (!claimed) throw new MonitorError('Somente equipamentos aguardando aprovação podem ser recusados.', 'MONITOR_AGENT_STATE', 409);
+    await event(id, 'rejected', { clientId: agent.client_id, actorId });
+    return getAgent(id);
+  };
+  const transition = async (id, from, to, kind, actorId, { clearDuplicate = false } = {}) => {
+    const agent = await getAgentRow(id);
+    const claimed = (await q(`UPDATE monitor_agents SET state = $3, ${clearDuplicate ? 'duplicate_flag = FALSE,' : ''} updated_at = CURRENT_TIMESTAMP WHERE id = $1 AND state = ANY($2::text[]) RETURNING id`, [id, from, to])).rows[0];
+    if (!claimed) throw new MonitorError('Esta ação não é possível no estado atual do agente.', 'MONITOR_AGENT_STATE', 409);
+    await event(id, kind, { clientId: agent.client_id, actorId });
+    return getAgent(id);
+  };
+  const suspend = (id, actorId) => transition(id, ['approved'], 'suspended', 'suspended', actorId);
+  const resume = async (id, actorId) => {
+    const agent = await getAgentRow(id);
+    // A duplicate-identity suspension is only lifted knowingly: the sequence restarts from what the agent reports next.
+    if (agent.duplicate_flag) await q('UPDATE monitor_agents SET last_seq = 0 WHERE id = $1', [id]);
+    return transition(id, ['suspended'], 'approved', 'resumed', actorId, { clearDuplicate: true });
+  };
+  const revoke = (id, actorId) => transition(id, ['approved', 'suspended', 'pending'], 'revoked', 'revoked', actorId);
+  const rename = async (id, name, actorId) => {
+    const agent = await getAgentRow(id);
+    const display = text(name, 120, { label: 'Nome' });
+    await q('UPDATE monitor_agents SET display_name = $2, updated_at = CURRENT_TIMESTAMP WHERE id = $1', [id, display]);
+    await event(id, 'renamed', { clientId: agent.client_id, actorId, detail: { from: agent.display_name, to: display } });
+    return getAgent(id);
+  };
+  const link = async (id, input = {}, actorId = null) => {
+    const agent = await getAgentRow(id);
+    if (!['approved', 'suspended'].includes(agent.state)) throw new MonitorError('Aprove o agente antes de vinculá-lo.', 'MONITOR_AGENT_STATE', 409);
+    const clientId = input.client_id === undefined ? agent.client_id : await requireClient(input.client_id);
+    const unit = input.unit === undefined ? agent.unit : text(input.unit, 120, { label: 'Unidade' });
+    await q('UPDATE monitor_agents SET client_id = $2, unit = $3, updated_at = CURRENT_TIMESTAMP WHERE id = $1', [id, clientId, unit]);
+    // The transfer is written with BOTH customers: the history that already exists keeps pointing at the old one.
+    await event(id, clientId === agent.client_id ? 'unit_changed' : 'transferred', { clientId, actorId, detail: { from_client: agent.client_id, to_client: clientId, from_unit: agent.unit, to_unit: unit } });
+    return getAgent(id);
+  };
+  const setProfile = async (id, profileId, actorId) => {
+    const agent = await getAgentRow(id);
+    if (!['approved', 'suspended'].includes(agent.state)) throw new MonitorError('Aprove o agente antes de alterar o perfil.', 'MONITOR_AGENT_STATE', 409);
+    const profile = await requireActiveProfile(profileId);
+    effectiveSettings(profile.settings, agent.overrides);
+    await q("UPDATE monitor_agents SET profile_id = $2, config_revision = config_revision + 1, apply_state = 'waiting', apply_error = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = $1", [id, profile.id]);
+    await event(id, 'profile_changed', { clientId: agent.client_id, actorId, detail: { profile: profile.name } });
+    return getAgent(id);
+  };
+  const setOverrides = async (id, overrides, actorId) => {
+    const agent = await getAgentRow(id);
+    if (!['approved', 'suspended'].includes(agent.state)) throw new MonitorError('Aprove o agente antes de configurá-lo.', 'MONITOR_AGENT_STATE', 409);
+    const clean = validateSettings(overrides ?? {});
+    const profile = agent.profile_id ? (await q('SELECT settings FROM monitor_profiles WHERE id = $1', [agent.profile_id])).rows[0] : null;
+    effectiveSettings(profile?.settings || {}, clean);
+    await q("UPDATE monitor_agents SET overrides = $2::jsonb, config_revision = config_revision + 1, apply_state = 'waiting', apply_error = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = $1", [id, JSON.stringify(clean)]);
+    await event(id, 'config_changed', { clientId: agent.client_id, actorId, detail: { keys: Object.keys(clean) } });
+    return getAgent(id);
+  };
+  // Mass change: previewed first (how many agents, how many would be refused) and applied only with confirmation of the same set.
+  const bulkProfile = async ({ profile_id: profileId, agent_ids: ids, confirm = false } = {}, actorId = null) => {
+    if (!Array.isArray(ids) || ids.length === 0 || ids.length > 500 || !ids.every((v) => UUID.test(String(v)))) throw new MonitorError('Selecione de 1 a 500 agentes.', 'MONITOR_BULK_INVALID');
+    const profile = await requireActiveProfile(profileId);
+    const rows = (await q("SELECT id, overrides, state, profile_id FROM monitor_agents WHERE id = ANY($1::uuid[])", [[...new Set(ids)]])).rows;
+    const eligible = []; const refused = [];
+    for (const row of rows) {
+      if (!['approved', 'suspended'].includes(row.state)) { refused.push({ id: row.id, reason: 'estado' }); continue; }
+      try { effectiveSettings(profile.settings, row.overrides); eligible.push(row); } catch { refused.push({ id: row.id, reason: 'configuração incompatível' }); }
+    }
+    const impact = { profile: profile.name, eligible: eligible.length, refused, unchanged: eligible.filter((r) => r.profile_id === profile.id).length };
+    if (confirm !== true) return { applied: false, impact };
+    const toChange = eligible.filter((r) => r.profile_id !== profile.id).map((r) => r.id);
+    if (toChange.length) {
+      await q("UPDATE monitor_agents SET profile_id = $2, config_revision = config_revision + 1, apply_state = 'waiting', apply_error = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ANY($1::uuid[])", [toChange, profile.id]);
+      for (const agentId of toChange) await event(agentId, 'profile_changed', { actorId, detail: { profile: profile.name, bulk: true } });
+    }
+    return { applied: true, impact: { ...impact, changed: toChange.length } };
+  };
+  const removeAgent = async (id) => {
+    const agent = await getAgentRow(id);
+    if (!['pending', 'rejected', 'revoked'].includes(agent.state)) throw new MonitorError('Revogue ou recuse o agente antes de remover o cadastro.', 'MONITOR_AGENT_STATE', 409);
+    await q('DELETE FROM monitor_agents WHERE id = $1', [id]);
+    return { removed: true };
+  };
+
+  return {
+    instance, instanceKey, signConfig, ensureBuiltinProfiles, listProfiles, createProfile, updateProfile, duplicateProfile, setProfileActive, profileAgents,
+    createInvite, listInvites, revokeInvite, windowStatus, openWindow, closeWindow, enroll, authenticate, heartbeat,
+    listAgents, getAgent, approve, reject, suspend, resume, revoke, rename, link, setProfile, setOverrides, bulkProfile, removeAgent
+  };
+};
+
+let shared = null;
+const getService = () => { shared = shared || createService(); return shared; };
+
+module.exports = { createService, getService, MonitorError, ConfigInvalid, STATES, PAGE_SIZES };

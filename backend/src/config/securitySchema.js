@@ -457,6 +457,7 @@ const ensureSecuritySchema = async () => {
     await require('./spfblSchema').ensureSpfblSchema(client);
     await require('./domainManagerSchema').ensureDomainManagerSchema(client);
     await require('./mailreportNotificationsSchema').ensureMailreportNotificationsSchema(client);
+    await require('./monitorSchema').ensureMonitorSchema(client);
     await require('./dashboardSchema').ensureDashboardSchema(client);
     await client.query('COMMIT');
   } catch (error) {

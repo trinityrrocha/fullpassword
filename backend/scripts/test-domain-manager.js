@@ -38,7 +38,7 @@ async function run() {
   const adminId = '00000000-0000-0000-0000-0000000000a1';
 
   // --- Schema: fresh, ensure and migration are idempotent; the module exists and starts disabled; backups know the tables.
-  assert.deepEqual((await pg.query("SELECT module_key, enabled FROM system_modules ORDER BY module_key")).rows, [{ module_key: 'domain_manager', enabled: false }, { module_key: 'spfbl', enabled: false }]);
+  assert.deepEqual((await pg.query("SELECT module_key, enabled FROM system_modules ORDER BY module_key")).rows, [{ module_key: 'domain_manager', enabled: false }, { module_key: 'monitor', enabled: false }, { module_key: 'spfbl', enabled: false }]);
   await ensureSecuritySchema(); await ensureSecuritySchema();
   const migration = read('database/migrations/35_domain_manager.sql');
   await pg.exec(migration); await pg.exec(migration);
