@@ -13,7 +13,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
@@ -44,10 +47,18 @@ func installDir() string {
 	return filepath.Join(base, "FullPassword", "Agent")
 }
 
+// aclArgs uses well-known SIDs, never account names: "Administrators" does not exist on a Windows in another language
+// (it is "Administradores" in Portuguese), and icacls fails with error 1332.
+func aclArgs(dir string) []string {
+	return []string{dir, "/inheritance:r", "/grant:r",
+		"*S-1-5-18:(OI)(CI)F",     // SYSTEM
+		"*S-1-5-32-544:(OI)(CI)F", // Administrators
+		"*S-1-5-19:(OI)(CI)M"}     // LOCAL SERVICE
+}
+
 // restrictACL leaves the state folder to SYSTEM and Administrators (full) and to the service account (modify), nobody else.
 func restrictACL(dir string) error {
-	out, err := exec.Command("icacls", dir, "/inheritance:r", "/grant:r",
-		"SYSTEM:(OI)(CI)F", "Administrators:(OI)(CI)F", "LOCAL SERVICE:(OI)(CI)M").CombinedOutput()
+	out, err := exec.Command("icacls", aclArgs(dir)...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("restricting %s: %v: %s", dir, err, out)
 	}
@@ -120,8 +131,53 @@ func cmdInstall(args []string, stdout io.Writer) error {
 	if err := s.Start(); err != nil {
 		return fmt.Errorf("serviço criado, mas não iniciou: %w", err)
 	}
-	fmt.Fprintf(stdout, "Serviço %q instalado e iniciado. O equipamento aparece em Monitoramento > Agentes aguardando aprovação.\n", serviceName)
+	fmt.Fprintf(stdout, "Serviço %q instalado e iniciado. Verificando o registro no servidor…\n", serviceName)
+	reportEnrollment(st, c.stateDir, stdout, 45*time.Second)
 	return nil
+}
+
+// reportEnrollment waits for the service's first registration and says plainly what happened, so a failure is not silent.
+func reportEnrollment(st *store.Store, stateDir string, stdout io.Writer, wait time.Duration) {
+	deadline := time.Now().Add(wait)
+	for time.Now().Before(deadline) {
+		if id, err := st.LoadIdentity(); err == nil && id.AgentID != "" {
+			fmt.Fprintf(stdout, "Registrado no servidor (agente %s). Ele aparece em Monitoramento > Agentes, em Aguardando aprovação (ou já aprovado, se o link tinha aprovação automática).\n", id.AgentID)
+			return
+		}
+		time.Sleep(2 * time.Second)
+	}
+	fmt.Fprintln(stdout, "O serviço está instalado, mas ainda não conseguiu se registrar. Ele continua tentando, com espera crescente de até 5 minutos.")
+	fmt.Fprintln(stdout, "Últimas linhas do log:")
+	for _, line := range tailLines(logPath(stateDir), 8) {
+		fmt.Fprintln(stdout, "  "+line)
+	}
+	fmt.Fprintf(stdout, "Log completo: %s\n", logPath(stateDir))
+}
+
+func tailLines(path string, n int) []string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return []string{"(sem log: " + err.Error() + ")"}
+	}
+	lines := strings.Split(strings.TrimRight(string(data), "\r\n"), "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return lines
+}
+
+// pauseIfDoubleClicked keeps the window open when the program was started by a double click (its console has no other process),
+// so the instructions can be read instead of flashing and disappearing.
+func pauseIfDoubleClicked(stdout io.Writer) {
+	proc := syscall.NewLazyDLL("kernel32.dll").NewProc("GetConsoleProcessList")
+	var pids [4]uint32
+	n, _, _ := proc.Call(uintptr(unsafe.Pointer(&pids[0])), uintptr(len(pids)))
+	if n != 1 {
+		return
+	}
+	fmt.Fprintln(stdout, "\nEste programa não tem janela: ele é instalado por linha de comando. Abra o PowerShell como administrador, entre na pasta deste arquivo e rode o comando de instalação do link que você recebeu.")
+	fmt.Fprint(stdout, "Pressione Enter para fechar…")
+	_, _ = fmt.Fscanln(os.Stdin)
 }
 
 func cmdUninstall(args []string, stdout io.Writer) error {
