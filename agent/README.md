@@ -39,6 +39,7 @@ Instalar como serviço (PowerShell **como administrador**):
 
 ```powershell
 .\fpagent.exe status          # identidade, impressão digital da chave, revisão aplicada, último heartbeat
+.\fpagent.exe selftest        # testa as coletas (CPU, memória, disco, ping) neste computador
 .\fpagent.exe stop            # ou start
 .\fpagent.exe uninstall       # mantém a identidade; use -purge para apagar tudo
 ```
