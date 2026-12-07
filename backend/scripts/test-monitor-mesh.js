@@ -151,7 +151,39 @@ async function run() {
   const history = (await pg.query("SELECT detail FROM monitor_agent_events WHERE agent_id = $1 AND kind = 'mesh_node_changed'", [agent.id])).rows;
   assert.ok(history.length >= 3 && JSON.stringify(history).includes(NODE) === false, 'the history records that it changed, not the ID');
 
+  // --- Opening a session: the right user, a single-use token, restrictions enforced on the SERVER
+  const settingsNow = { base_url: 'https://acesso.exemplo.com', login_key: KEY, domain: 'cliente1', user_view: 'Visualizador', user_control: 'Tecnico', token_minutes: 7, embed: true };
+  const readOnlyAgent = makeAgent();
+  readOnlyAgent.id = (await service.enroll({ public_key: readOnlyAgent.publicKey, hostname: 'PC-S', os: 'windows', os_version: '11', agent_version: '1.0.0' }, { observedIp: '203.0.113.7' })).agent_id;
+  await assert.rejects(service.createMeshSession(readOnlyAgent.id, { view: 'desktop' }, ADMIN), code('MONITOR_AGENT_STATE', 409), 'pending machines never');
+  await service.approve(readOnlyAgent.id, { company_id: COMPANY_A, profile_id: null }, ADMIN);
+  await assert.rejects(service.createMeshSession(readOnlyAgent.id, { view: 'desktop' }, ADMIN), code('MONITOR_MESH_NOT_CONFIGURED', 409));
+  await service.setMeshSettings(settingsNow);
+  await assert.rejects(service.createMeshSession(readOnlyAgent.id, { view: 'desktop' }, ADMIN), code('MONITOR_MESH_NODE_MISSING', 409));
+  await service.setMeshNode(readOnlyAgent.id, { mesh_node_id: NODE }, ADMIN);
+  await assert.rejects(service.createMeshSession(readOnlyAgent.id, { view: 'shell' }, ADMIN), code('MONITOR_MESH_VIEW_INVALID'));
+  await assert.rejects(service.createMeshSession(readOnlyAgent.id, { view: 'terminal' }, ADMIN), code('MONITOR_MESH_VIEW_INVALID'), 'a terminal needs control');
+  await assert.rejects(service.createMeshSession(readOnlyAgent.id, { view: 'files', control: false }, ADMIN), code('MONITOR_MESH_VIEW_INVALID'), 'files need control');
+  const looking = await service.createMeshSession(readOnlyAgent.id, { view: 'desktop' }, ADMIN);
+  const lookUrl = new URL(looking.url);
+  assert.equal(lookUrl.origin, 'https://acesso.exemplo.com'); assert.equal(lookUrl.searchParams.get('viewmode'), '11'); assert.equal(lookUrl.searchParams.get('gotonode'), NODE);
+  const lookToken = mesh.decodeLoginToken({ keyHex: KEY, token: lookUrl.searchParams.get('login'), now: clock + 1000 });
+  assert.equal(lookToken.u, 'user/cliente1/visualizador', 'the view-only user, in the configured domain, in lowercase'); assert.equal(lookToken.expire, 7);
+  assert.deepEqual({ embed: looking.embed, view: looking.view, control: looking.control, expires_in: looking.expires_in, logout_url: looking.logout_url }, { embed: true, view: 'desktop', control: false, expires_in: 420, logout_url: 'https://acesso.exemplo.com/logout' });
+  const controlling = await service.createMeshSession(readOnlyAgent.id, { view: 'terminal', control: true }, ADMIN);
+  assert.equal(new URL(controlling.url).searchParams.get('viewmode'), '12');
+  assert.equal(mesh.decodeLoginToken({ keyHex: KEY, token: new URL(controlling.url).searchParams.get('login'), now: clock + 1000 }).u, 'user/cliente1/tecnico', 'terminal uses the control user');
+  assert.notEqual(new URL(controlling.url).searchParams.get('login'), new URL((await service.createMeshSession(readOnlyAgent.id, { view: 'terminal', control: true }, ADMIN)).url).searchParams.get('login'), 'a new token every time');
+  assert.equal(JSON.stringify(looking).includes(KEY), false, 'the key never leaves the server');
+  await service.setMeshSettings({ user_control: '' });
+  await assert.rejects(service.createMeshSession(readOnlyAgent.id, { view: 'desktop', control: true }, ADMIN), code('MONITOR_MESH_NOT_CONFIGURED', 409), 'no control user, no control session');
+  const opened = (await pg.query("SELECT detail FROM monitor_agent_events WHERE agent_id = $1 AND kind = 'mesh_session_opened'", [readOnlyAgent.id])).rows;
+  assert.ok(opened.length >= 3, 'every opened session is in the history'); assert.equal(JSON.stringify(opened).includes('login='), false, 'but never the token or the address');
+  await service.suspend(readOnlyAgent.id, ADMIN);
+  await assert.rejects(service.createMeshSession(readOnlyAgent.id, { view: 'desktop' }, ADMIN), code('MONITOR_AGENT_STATE', 409), 'a suspended (possibly cloned) machine is not opened');
+
   assert.match(read('backend/src/services/reauthService.js'), /\^monitor_mesh_settings\$/, 'the identity check accepts this purpose');
+  assert.match(read('backend/src/services/reauthService.js'), /monitor_mesh_session\|spfbl_access/, 'and the per-device purpose of a session');
   assert.match(read('backend/src/routes/monitorRoutes.js'), /put\('\/mesh-settings', reauth\('monitor_mesh_settings'\)/, 'the route asks for it');
   assert.equal(require('../src/config/backupTables').BACKUP_TABLES.includes('monitor_settings'), true, 'the (encrypted) settings are part of the backup');
   console.log('test-monitor-mesh: ok');

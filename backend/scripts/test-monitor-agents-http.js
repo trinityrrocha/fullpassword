@@ -19,7 +19,7 @@ const agentCrypto = require('../src/services/monitorAgentCrypto');
 const { requireModuleEnabled } = require('../src/services/modulesService');
 const requireSuperAdmin = require('../src/middleware/requireSuperAdmin');
 
-const reauthPurposes = [];
+const reauthPurposes = []; const reauthKinds = [];
 const pg = new PGlite({ extensions: { uuid_ossp } });
 const query = async (sql, params) => (!params && /;\s*\S/.test(sql.trim()) ? pg.exec(sql) : pg.query(sql, params));
 db.query = query; db.pool.connect = async () => ({ query, release() {} });
@@ -38,7 +38,7 @@ async function run() {
   const asTestUser = (req, res, next) => { const who = req.get('x-test-user'); if (!who) return res.status(401).json({ error: 'auth' }); req.user = who === 'admin' ? { id: ADMIN, is_super_admin: true, role: 'admin' } : { id: USER, role: 'user', is_super_admin: false }; return next(); };
   app.use('/api/monitor/agent', require('../src/routes/monitorAgentRoutes'));
   app.use('/api', express.json());
-  app.use('/api/monitor', require('../src/routes/monitorRoutes').createAdminRouter ? require('../src/routes/monitorRoutes').createAdminRouter({ guards: [asTestUser, requireModuleEnabled('monitor'), requireSuperAdmin], reauth: (purpose) => { reauthPurposes.push(purpose); return (req, res, next) => (req.get('x-test-reauth') === 'ok' ? next() : res.status(403).json({ code: 'REAUTH_REQUIRED', purpose })); } }) : (_q, r) => r.sendStatus(500));
+  app.use('/api/monitor', require('../src/routes/monitorRoutes').createAdminRouter ? require('../src/routes/monitorRoutes').createAdminRouter({ guards: [asTestUser, requireModuleEnabled('monitor'), requireSuperAdmin], reauth: (purpose) => { reauthPurposes.push(purpose); return (req, res, next) => (req.get('x-test-reauth') === 'ok' ? next() : res.status(403).json({ code: 'REAUTH_REQUIRED', purpose })); }, reauthFor: (kind) => { reauthKinds.push(kind); return (req, res, next) => (req.get('x-test-reauth') === 'ok' ? next() : res.status(403).json({ code: 'REAUTH_REQUIRED', purpose: `${kind}:${req.params.id}` })); } }) : (_q, r) => r.sendStatus(500));
   app.use((err, _req, res, _next) => res.status(err.status || err.statusCode || 500).json({ error: 'erro' })); // like the real error handler
   const server = http.createServer(app);
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -46,7 +46,7 @@ async function run() {
   const call = async (method, url, { user, body, headers = {}, raw } = {}) => {
     const response = await fetch(base + url, { method, headers: { 'content-type': 'application/json', ...(user ? { 'x-test-user': user } : {}), ...headers }, ...(method === 'GET' || method === 'HEAD' ? {} : raw !== undefined ? { body: raw } : body ? { body: JSON.stringify(body) } : {}) });
     const text = await response.text(); let json = null; try { json = JSON.parse(text); } catch { /* not json */ }
-    return { status: response.status, body: json, text };
+    return { status: response.status, body: json, text, headers: Object.fromEntries(response.headers) };
   };
 
   // Agent side, exactly like the real agent: sign method + path + timestamp + nonce + SHA-256(body)
@@ -203,6 +203,25 @@ async function run() {
   assert.equal(withNodeId.status, 200); assert.equal(withNodeId.body.mesh_node_id, NODE_ID);
   assert.equal((await call('GET', `/api/monitor/agents/${agent.id}`, { user: 'admin' })).body.mesh_node_id, NODE_ID);
 
+  // Opening a remote screen: the password is asked EVERY time, per device; the answer holds a single-use address and is never audited
+  assert.deepEqual(reauthKinds, ['monitor_mesh_session'], 'the session route asks for the identity check per device');
+  const sessionBody = { view: 'desktop' };
+  const sessionNoReauth = await call('POST', `/api/monitor/agents/${agent.id}/mesh-session`, { user: 'admin', body: sessionBody });
+  assert.equal(sessionNoReauth.status, 403); assert.equal(sessionNoReauth.body.code, 'REAUTH_REQUIRED'); assert.equal(sessionNoReauth.body.purpose, `monitor_mesh_session:${agent.id}`);
+  assert.equal((await call('POST', `/api/monitor/agents/${agent.id}/mesh-session`, { user: 'user', headers: okHeaders, body: sessionBody })).status, 403, 'Super Admin only');
+  assert.equal((await call('POST', '/api/monitor/agents/not-a-uuid/mesh-session', { user: 'admin', headers: okHeaders, body: sessionBody })).status, 404);
+  await call('PUT', `/api/monitor/agents/${agent.id}/mesh-node`, { user: 'admin', body: { mesh_node_id: '' } });
+  const notReady = await call('POST', `/api/monitor/agents/${agent.id}/mesh-session`, { user: 'admin', headers: okHeaders, body: sessionBody });
+  assert.equal(notReady.status, 409); assert.equal(notReady.body.code, 'MONITOR_MESH_NODE_MISSING', 'a device without its MeshCentral ID cannot be opened');
+  await call('PUT', `/api/monitor/agents/${agent.id}/mesh-node`, { user: 'admin', body: { mesh_node_id: NODE_ID } });
+  await call('PUT', '/api/monitor/mesh-settings', { user: 'admin', headers: okHeaders, body: { embed: false } });
+  const realSession = await call('POST', `/api/monitor/agents/${agent.id}/mesh-session`, { user: 'admin', headers: okHeaders, body: sessionBody });
+  assert.equal(realSession.status, 200); assert.match(realSession.body.url, /^https:\/\/acesso\.exemplo\.com\/\?login=/); assert.equal(realSession.body.embed, false);
+  assert.equal(realSession.text.includes(MESH_KEY), false); assert.match(realSession.headers['cache-control'], /no-store/, 'a single-use address is never cached');
+  assert.equal((await call('POST', `/api/monitor/agents/${agent.id}/mesh-session`, { user: 'admin', headers: okHeaders, body: { view: 'terminal' } })).status, 400, 'a terminal without control is refused');
+  const sessionAudit = (await pg.query("SELECT metadata FROM system_audit_events WHERE action = 'monitor_mesh_session_opened' AND status = 'success'")).rows;
+  assert.ok(sessionAudit.length >= 1 && JSON.stringify(sessionAudit).includes('login=') === false && JSON.stringify(sessionAudit).includes('acesso.exemplo.com') === false, 'the audit says who opened what, never the address');
+
   // Revocation closes the door
   assert.equal((await call('POST', `/api/monitor/agents/${agent.id}/revoke`, { user: 'admin' })).status, 200);
   const revoked = await beat();
@@ -240,7 +259,7 @@ async function run() {
 
   const audits = (await pg.query("SELECT action, status, metadata FROM system_audit_events WHERE action LIKE 'monitor_%' ORDER BY created_at")).rows;
   const names = audits.map((a) => a.action);
-  for (const wanted of ['monitor_invite_created', 'monitor_agent_approved', 'monitor_agent_config_changed', 'monitor_agent_revoked', 'monitor_agent_removed', 'monitor_company_created', 'monitor_company_updated', 'monitor_company_removed', 'monitor_agent_remote_changed', 'monitor_remote_settings_changed', 'monitor_mesh_settings_changed', 'monitor_mesh_tested', 'monitor_agent_mesh_node_changed']) assert.ok(names.includes(wanted), `audited: ${wanted}`);
+  for (const wanted of ['monitor_invite_created', 'monitor_agent_approved', 'monitor_agent_config_changed', 'monitor_agent_revoked', 'monitor_agent_removed', 'monitor_company_created', 'monitor_company_updated', 'monitor_company_removed', 'monitor_agent_remote_changed', 'monitor_remote_settings_changed', 'monitor_mesh_settings_changed', 'monitor_mesh_tested', 'monitor_agent_mesh_node_changed', 'monitor_mesh_session_opened']) assert.ok(names.includes(wanted), `audited: ${wanted}`);
   assert.ok(audits.some((a) => a.action === 'monitor_agent_config_changed' && a.status === 'failed'), 'failures are audited too');
   const dump = JSON.stringify(audits);
   assert.ok(!dump.includes(invite.body.token) && !dump.includes(agent.publicKey) && !dump.includes('calc.exe') && !dump.includes('987654321') && !dump.includes(MESH_KEY) && !dump.includes(NODE_ID), 'no secrets or payload values in the audit trail');
