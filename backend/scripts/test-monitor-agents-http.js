@@ -115,10 +115,31 @@ async function run() {
   assert.equal(over.status, 200); assert.equal(over.body.config_revision, 2);
   assert.equal((await beat({ applied_revision: 1 })).body.config.settings.ping_targets[0], '192.168.0.1');
 
+  // Telemetry over HTTP: signed, idempotent, never touches the heartbeat sequence; the admin reads the series and the company dashboard
+  const sample = { t: new Date(Date.now() - 60e3).toISOString().replace(/\.\d+Z$/, 'Z'), kind: 'cpu', used_pct: 42.5, max_pct: 80 };
+  const lastSeq = () => pg.query('SELECT last_seq FROM monitor_agents WHERE id = $1', [agent.id]).then((r) => r.rows[0].last_seq);
+  const seqBeforeTelemetry = await lastSeq();
+  const sent = await signedPost('/api/monitor/agent/telemetry', { samples: [sample, { ...sample, kind: 'gpu' }] });
+  assert.equal(sent.status, 200); assert.equal(sent.body.accepted, 1); assert.equal(sent.body.rejected, 1);
+  const resent = await signedPost('/api/monitor/agent/telemetry', { samples: [sample] });
+  assert.equal(resent.body.duplicate, 1); assert.equal(resent.body.accepted, 0);
+  assert.equal(await lastSeq(), seqBeforeTelemetry, 'telemetry never moves the heartbeat sequence');
+  assert.equal((await call('POST', '/api/monitor/agent/telemetry', { body: { samples: [sample] } })).status, 401, 'unsigned telemetry is refused');
+  assert.equal((await signedPost('/api/monitor/agent/telemetry', { samples: 'x' })).status, 400);
+  const series = await call('GET', `/api/monitor/agents/${agent.id}/telemetry?range=1h`, { user: 'admin' });
+  assert.equal(series.status, 200); assert.equal(series.body.series.cpu.length, 1); assert.equal(series.body.series.cpu[0].used_pct, 42.5);
+  assert.equal((await call('GET', `/api/monitor/agents/${agent.id}/telemetry?range=10y`, { user: 'admin' })).status, 400);
+  assert.equal((await call('GET', `/api/monitor/agents/${agent.id}/telemetry`, { user: 'user' })).status, 403, 'reading telemetry is Super Admin only');
+  const dash = await call('GET', '/api/monitor/companies/' + id(10) + '/overview', { user: 'admin' });
+  assert.equal(dash.status, 200); assert.equal(dash.body.agents.find((a) => a.id === agent.id).metrics.cpu_pct, 42.5);
+  assert.equal((await call('GET', '/api/monitor/companies/' + id(10) + '/overview', { user: 'user' })).status, 403);
+  assert.ok(!dash.text.includes(agent.publicKey), 'the dashboard never carries key material');
+
   // Revocation closes the door
   assert.equal((await call('POST', `/api/monitor/agents/${agent.id}/revoke`, { user: 'admin' })).status, 200);
   const revoked = await beat();
   assert.equal(revoked.status, 403); assert.equal(revoked.body.code, 'MONITOR_AGENT_REVOKED'); assert.equal(revoked.body.state, 'revoked');
+  assert.equal((await signedPost('/api/monitor/agent/telemetry', { samples: [sample] })).body.code, 'MONITOR_AGENT_REVOKED', 'a revoked agent cannot send telemetry either');
   assert.equal((await call('DELETE', `/api/monitor/agents/${agent.id}`, { user: 'admin' })).status, 200);
 
   // Enrolment rate limit (unauthenticated endpoint)

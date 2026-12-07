@@ -28,6 +28,8 @@ module.exports = {
   overview: action(null, async (_req, s) => { const [instance, window, list] = await Promise.all([s.instance(), s.windowStatus(), s.listAgents({ page_size: 20 })]); return { instance, window, counts: list.counts }; }),
   listAgents: action(null, (req, s) => s.listAgents({ filter: req.query.filter || 'all', search: req.query.search, page: req.query.page, page_size: req.query.page_size })),
   getAgent: action(null, (req, s) => s.getAgent(req.params.id)),
+  agentTelemetry: action(null, (req, s) => s.agentTelemetry(req.params.id, req.query.range)),
+  companyOverview: action(null, (req, s) => s.companyOverview(req.params.id)),
   approve: action('monitor_agent_approved', (req, s) => s.approve(req.params.id, req.body, req.user.id), { meta: (req) => ({ ...target(req), company: req.body?.company_id || null, profile: req.body?.profile_id || null }) }),
   reject: action('monitor_agent_rejected', (req, s) => s.reject(req.params.id, req.user.id), { meta: target }),
   suspend: action('monitor_agent_suspended', (req, s) => s.suspend(req.params.id, req.user.id), { meta: target }),

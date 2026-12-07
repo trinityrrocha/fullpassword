@@ -147,6 +147,15 @@ const monitorAgentLimiter = createWriteRateLimiter({
   keyGenerator: (req) => `monitor-agent:${String(req.get('x-fp-agent') || '').slice(0, 36)}:${getClientIpRateLimitKey(req)}`
 });
 
+// Per agent (not per address): many agents behind one office NAT must not starve each other. 1 flush a minute is 15 per 15 min; the rest is room for queue catch-up.
+const monitorTelemetryLimiter = createWriteRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  limit: 120,
+  code: 'MONITOR_TELEMETRY_RATE_LIMITED',
+  message: 'Muitas requisições de telemetria do agente.',
+  keyGenerator: (req) => `monitor-telemetry:${String(req.get('x-fp-agent') || '').slice(0, 36)}:${getClientIpRateLimitKey(req)}`
+});
+
 const domainManagerLookupLimiter = createWriteRateLimiter({
   windowMs: 15 * 60 * 1000,
   limit: 40,
@@ -205,6 +214,7 @@ module.exports = {
   monitorEnrollLimiter,
   monitorInstallInfoLimiter,
   monitorAgentLimiter,
+  monitorTelemetryLimiter,
   passwordResetRequestIpLimiter,
   passwordResetRequestLimiter,
   passwordResetValidateLimiter,

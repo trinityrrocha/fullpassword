@@ -1,4 +1,4 @@
-// Monitor Agent (migrations 49 and 50): enrolment invites, profiles, agents, their history and the anti-replay nonces.
+// Monitor Agent (migrations 49, 50 and 51): enrolment invites, profiles, agents, their history and the anti-replay nonces.
 // One statement per query, like the other ensure* helpers.
 const MONITOR_STATEMENTS = [
   `CREATE TABLE IF NOT EXISTS monitor_settings (
@@ -101,7 +101,27 @@ const MONITOR_STATEMENTS = [
     seen_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (agent_id, nonce)
 )`,
-  `CREATE INDEX IF NOT EXISTS idx_monitor_agent_nonces_seen ON monitor_agent_nonces(seen_at)`
+  `CREATE INDEX IF NOT EXISTS idx_monitor_agent_nonces_seen ON monitor_agent_nonces(seen_at)`,
+  // Telemetry samples (migration 51). High volume and regenerable: not part of the backup; 30-day retention.
+  `CREATE TABLE IF NOT EXISTS monitor_samples (
+    agent_id UUID NOT NULL REFERENCES monitor_agents(id) ON DELETE CASCADE,
+    kind VARCHAR(8) NOT NULL CHECK (kind IN ('ping', 'cpu', 'memory', 'disk')),
+    target VARCHAR(253) NOT NULL DEFAULT '',
+    collected_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    company_id UUID,
+    n INTEGER NOT NULL DEFAULT 1 CHECK (n BETWEEN 1 AND 1000),
+    loss_pct REAL,
+    latency_ms REAL,
+    jitter_ms REAL,
+    used_pct REAL,
+    max_pct REAL,
+    total_bytes BIGINT,
+    free_bytes BIGINT,
+    received_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (agent_id, kind, target, collected_at)
+)`,
+  `CREATE INDEX IF NOT EXISTS idx_monitor_samples_company ON monitor_samples(company_id, collected_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_monitor_samples_collected ON monitor_samples(collected_at)`
 ];
 
 const ensureMonitorSchema = async (queryable) => {

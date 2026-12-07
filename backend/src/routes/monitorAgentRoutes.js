@@ -1,7 +1,7 @@
 const express = require('express');
 const { getService, MonitorError } = require('../services/monitorService');
 const { requireModuleEnabled } = require('../services/modulesService');
-const { monitorEnrollLimiter, monitorInstallInfoLimiter, monitorAgentLimiter } = require('../middleware/writeRateLimiters');
+const { monitorEnrollLimiter, monitorInstallInfoLimiter, monitorAgentLimiter, monitorTelemetryLimiter } = require('../middleware/writeRateLimiters');
 const { getClientIp } = require('../services/clientIpService');
 const { safeLogError } = require('../utils/safeLogger');
 
@@ -63,6 +63,18 @@ const createAgentRouter = ({ service = null } = {}) => {
         method: req.method, path: req.originalUrl, rawBody: raw
       });
       return res.status(200).json(await svc().heartbeat(agent, json, { observedIp: getClientIp(req) }));
+    } catch (error) { return fail(res, error); }
+  });
+
+  // Signed like every agent request, but it NEVER reads or changes the heartbeat sequence: a re-sent batch must not look like a cloned machine.
+  router.post('/telemetry', monitorTelemetryLimiter, async (req, res) => {
+    try {
+      const { raw, json } = parseBody(req);
+      const agent = await svc().authenticate({
+        agentId: req.get('x-fp-agent'), timestamp: req.get('x-fp-timestamp'), nonce: req.get('x-fp-nonce'), signature: req.get('x-fp-signature'),
+        method: req.method, path: req.originalUrl, rawBody: raw
+      });
+      return res.status(200).json(await svc().ingestTelemetry(agent, json));
     } catch (error) { return fail(res, error); }
   });
 

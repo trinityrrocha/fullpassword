@@ -190,6 +190,7 @@ const startServer = async () => {
       require('./services/spfblHistoryScheduler').startSpfblHistoryScheduler();
       require('./services/domainManagerScheduler').startDomainManagerScheduler();
       require('./services/mailreportNotificationScheduler').startMailreportNotificationScheduler();
+      require('./services/monitorTelemetryScheduler').startMonitorTelemetryScheduler();
     });
   } catch (error) {
     safeLogError('Falha ao garantir o schema de segurança.', error, { includeStack: false });

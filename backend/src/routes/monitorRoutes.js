@@ -18,6 +18,7 @@ const createAdminRouter = ({ guards = [verifyToken, requireModuleEnabled('monito
   router.get('/agents', controller.listAgents);
   router.post('/agents/bulk-profile', controller.bulkProfile);
   router.get('/agents/:id', uuidParam, controller.getAgent);
+  router.get('/agents/:id/telemetry', uuidParam, controller.agentTelemetry);
   router.post('/agents/:id/approve', uuidParam, controller.approve);
   router.post('/agents/:id/reject', uuidParam, controller.reject);
   router.post('/agents/:id/suspend', uuidParam, controller.suspend);
@@ -30,6 +31,7 @@ const createAdminRouter = ({ guards = [verifyToken, requireModuleEnabled('monito
   router.delete('/agents/:id', uuidParam, controller.removeAgent);
 
   router.get('/companies', controller.listCompanies);
+  router.get('/companies/:id/overview', uuidParam, controller.companyOverview);
   router.post('/companies', controller.createCompany);
   router.put('/companies/:id', uuidParam, controller.updateCompany);
   router.delete('/companies/:id', uuidParam, controller.removeCompany);

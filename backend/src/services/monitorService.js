@@ -9,6 +9,8 @@ class MonitorError extends Error {
   constructor(message, code = 'MONITOR_INVALID', statusCode = 400, extra = {}) { super(message); this.name = 'MonitorError'; this.code = code; this.statusCode = statusCode; Object.assign(this, extra); }
 }
 
+const { createTelemetry } = require('./monitorTelemetry');
+
 const API_VERSION = 1;
 const MAX_PENDING = 200;
 const INVITE_MAX_MINUTES = 30 * 24 * 60;
@@ -487,7 +489,35 @@ const createService = ({ queryable = db, now = () => Date.now() } = {}) => {
     return { removed: true };
   };
 
+  // ---- telemetry (storage and validation live in monitorTelemetry.js) --------------------------------------------------------------
+  const telemetry = createTelemetry({ q, now, error: (...args) => new MonitorError(...args) });
+  const ingestTelemetry = (agent, input) => telemetry.ingest(agent, input);
+  const agentTelemetry = async (id, range) => {
+    const row = await getAgentRow(id);
+    return { agent_id: row.id, ...(await telemetry.agentSeries(row.id, range)) };
+  };
+  // Everything the dashboard of one company needs, in two queries: its agents (with presence) and their latest values.
+  const companyOverview = async (id) => {
+    const company = await companyRow(id);
+    const rows = (await q(`${AGENT_SELECT} WHERE a.company_id = $1 AND a.state <> 'rejected' ORDER BY lower(coalesce(a.display_name, a.hostname))`, [company.id])).rows;
+    const latest = await telemetry.latestByAgent(rows.map((r) => r.id));
+    const agents = rows.map((row) => {
+      const base = withPresence(row);
+      const m = latest.get(row.id) || null;
+      const pings = m?.ping || [];
+      const num = (v) => (v === null || v === undefined ? null : Math.round(Number(v) * 10) / 10);
+      return { id: base.id, name: base.name, hostname: base.hostname, unit: base.unit, state: base.state, online: base.online, last_seen_at: base.last_seen_at, os: base.os,
+        metrics: m && { collected_at: m.collected_at, cpu_pct: num(m.cpu_pct), memory_pct: num(m.memory_pct), disk_pct: num(m.disk_pct),
+          loss_pct: pings.length ? num(Math.max(...pings.map((p) => Number(p.loss_pct ?? 0)))) : null,
+          latency_ms: pings.filter((p) => p.latency_ms !== null).length ? num(pings.filter((p) => p.latency_ms !== null).reduce((a, p) => a + Number(p.latency_ms), 0) / pings.filter((p) => p.latency_ms !== null).length) : null,
+          ping: pings.map((p) => ({ target: p.target, loss_pct: num(p.loss_pct), latency_ms: num(p.latency_ms), jitter_ms: num(p.jitter_ms) })) } };
+    });
+    return { company: publicCompany({ ...company, agents: agents.length, active_links: 0 }), totals: { agents: agents.length, online: agents.filter((a) => a.online).length, offline: agents.filter((a) => a.state === 'approved' && !a.online).length, pending: agents.filter((a) => a.state === 'pending').length }, agents };
+  };
+  const purgeTelemetry = () => telemetry.purge();
+
   return {
+    ingestTelemetry, agentTelemetry, companyOverview, purgeTelemetry,
     instance, instanceKey, signConfig, ensureBuiltinProfiles, listProfiles, createProfile, updateProfile, duplicateProfile, setProfileActive, profileAgents,
     listCompanies, createCompany, updateCompany, removeCompany, installInfo,
     createInvite, listInvites, revokeInvite, windowStatus, openWindow, closeWindow, enroll, authenticate, heartbeat,

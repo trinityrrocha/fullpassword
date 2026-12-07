@@ -46,6 +46,23 @@ O servidor valida formato, relógio, agente e assinatura, e **só depois** regis
 - `apply_state`: `applying`, `applied`, `rejected` (configuração recusada pelo agente) ou `failed`. Uma configuração inválida mantém a última válida.
 - Mudanças de hostname, IP, reinício e versão ficam no histórico do agente sem criar equipamento duplicado.
 
+## Telemetria
+
+`POST /api/monitor/agent/telemetry`, assinada como as demais requisições, com `{samples: [...]}` (1 a 200 amostras, corpo até 64 KiB). Ela **nunca lê nem altera o `seq` do heartbeat**: o reenvio de um lote pela fila offline não pode parecer uma máquina clonada. Só agentes **aprovados** enviam (`403 MONITOR_AGENT_NOT_APPROVED` para os demais). Limite de 120 requisições por 15 min **por agente** (não por endereço, para não prejudicar vários agentes atrás do mesmo NAT).
+
+O agente envia **agregados** por janela (`telemetry_interval`), nunca sondagens cruas. Cada amostra: `t` (UTC, `...Z`; no máximo 48 h no passado e 5 min no futuro), `kind`, `n` (sondagens na janela, 1 a 1000) e os campos do tipo:
+
+| `kind` | `target` | campos |
+|---|---|---|
+| `ping` | host ou IP | `loss_pct` 0–100, `latency_ms` e `jitter_ms` (0–60000, nulos se tudo se perdeu) |
+| `cpu` | — | `used_pct`, `max_pct` |
+| `memory` | — | `used_pct`, `max_pct`, `total_bytes`, `free_bytes` |
+| `disk` | unidade (`C:`) ou ponto de montagem absoluto | `used_pct`, `total_bytes`, `free_bytes` |
+
+Amostra inválida é **contada e descartada** (`rejected`), nunca derruba o lote: uma fila nunca fica presa por causa de uma amostra ruim. A chave (agente, tipo, destino, janela) torna o reenvio inofensivo (`duplicate`). Resposta: `{accepted, duplicate, rejected, server_time}`. A empresa vigente é gravada **na hora** do recebimento: depois de uma transferência, o histórico antigo continua com a empresa antiga. A tabela `monitor_samples` fica **fora do backup** (alto volume e regenerável) e tem retenção de 30 dias, aplicada de hora em hora.
+
+Leitura, só Super Admin: `GET /api/monitor/agents/:id/telemetry?range=1h|6h|24h|7d` devolve séries agrupadas no servidor (buckets de 1 min, 5 min, 15 min e 1 h; latência e perda ponderadas pelo número de sondagens), e `GET /api/monitor/companies/:id/overview` devolve os agentes da empresa com presença e os últimos valores (amostras com mais de 10 min não aparecem como atuais). A leitura é por id da empresa para que um link somente leitura possa reaproveitá-la no futuro.
+
 ## Configuração
 
 Parâmetros (inteiros com limites validados no servidor e de novo no agente): intervalos de ping, DNS, HTTPS, CPU, memória, disco, interfaces, serviços, heartbeat, telemetria e IP público; contagem e timeout de ping; falhas para alerta e sucessos para recuperação; limites de perda, latência, jitter, CPU, memória e disco; chaves `enable_*` por coleta; listas (`ping_targets`, `gateways`, `dns_targets`, `https_targets`, `services`, `interfaces`, no máximo 10, 30 ou 20 itens, sem repetição) e `maintenance_windows`/`working_hours`. Destinos HTTPS: só `https`, porta 443, sem usuário e senha. Sem faixas de rede (CIDR) nos destinos.
@@ -75,7 +92,7 @@ Página `/monitoring`, só para o Super Admin e só com o módulo ativo (menu la
 - **Inscrição e links**: abre/fecha a janela de inscrição (minutos e vagas) e lista os links com empresa, usos e estado; **Gerar link** (empresa, unidade, perfil, validade, usos e aprovação automática) mostra link e comando uma única vez, e o link pode ser revogado.
 - **Perfis**: lista, cria, duplica, edita (parâmetros em JSON validados pelo servidor), ativa/desativa e mostra os equipamentos que usam cada perfil. Os três perfis iniciais são somente leitura.
 
-Ainda não há dados de telemetria: a seção "Internet e hardware" do detalhe fica como aviso até a fase de coleta.
+Os dados de telemetria chegam pela API acima; a exibição no painel e a coleta no agente vêm nas PRs seguintes. Até lá a seção "Internet e hardware" do detalhe fica como aviso até a fase de coleta.
 
 ## Agente Windows
 
