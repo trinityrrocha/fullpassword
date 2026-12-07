@@ -43,6 +43,7 @@ try {
   ];
   const mk = (n, extra) => ({ id: uid(n), state: 'approved', hostname: `PC-${n}`, display_name: null, name: `PC-${n}`, os: 'Windows 11', os_version: '23H2', agent_version: '0.1.0', company_id: uid(900), company_name: 'Empresa Alfa', unit: 'Matriz', profile_id: uid(801), profile_name: 'Padrão', config_revision: 1, applied_revision: 1, apply_state: 'applied', apply_error: null, local_ips: ['10.0.0.' + n], observed_ip: '203.0.113.' + n, last_seen_at: new Date().toISOString(), duplicate_flag: false, created_at: new Date().toISOString(), approved_at: new Date().toISOString(), key_fingerprint: 'ab:cd', online: true, ...extra });
   let agents = [mk(1, {}), mk(2, { online: false, last_seen_at: null }), mk(3, { state: 'pending', company_id: null, company_name: null, unit: null, profile_id: null, profile_name: null, online: false }), mk(4, { state: 'revoked', online: false })];
+  let remoteTemplate = null;
   let invites = []; let win = { open: false, open_until: null, remaining: 0 };
   const calls = [];
   const counts = () => ({ all: agents.length, pending: agents.filter((a) => a.state === 'pending').length, unlinked: agents.filter((a) => !a.company_id).length, online: agents.filter((a) => a.online).length, offline: agents.filter((a) => a.state === 'approved' && !a.online).length, suspended: agents.filter((a) => a.state === 'suspended').length, revoked: agents.filter((a) => a.state === 'revoked').length });
@@ -97,6 +98,10 @@ try {
     if (match && m === 'GET') { const a = agents.find((x) => x.id === match[1]); return json({ ...a, overrides: {}, effective_config: a.state === 'approved' ? { ping_interval: 10 } : null, events: [{ id: 1, kind: 'enrolled', created_at: new Date().toISOString() }] }); }
     if (p === '/invites' && m === 'GET') return json({ invites });
     if (p === '/invites' && m === 'POST') { invites = [{ id: uid(700), label: null, company_name: companies.find((c) => c.id === body.company_id).name, unit: body.unit, max_uses: body.max_uses, uses: 0, auto_approve: body.auto_approve, expires_at: new Date(Date.now() + 3600e3).toISOString(), status: 'active' }]; return json({ id: uid(700), token: 'fpmi_SYNTHETIC_TOKEN_ONCE', expires_at: invites[0].expires_at }, 201); }
+    if (p === '/remote-settings' && m === 'GET') return json({ url_template: remoteTemplate });
+    if (p === '/remote-settings' && m === 'PUT') { if (!/^https:\/\/[^/ {}]+\.[^/ {}]+\/[^ ]*\{id\}[^ ]*$/.test(body.url_template || 'https://a.b/{id}')) return json({ code: 'MONITOR_REMOTE_TEMPLATE_INVALID', error: 'Modelo de URL inválido.' }, 400); remoteTemplate = body.url_template || null; return json({ url_template: remoteTemplate }); }
+    const remoteRoute = p.match(/^\/agents\/([^/]+)\/remote$/);
+    if (remoteRoute && m === 'PUT') { const a = agents.find((x) => x.id === remoteRoute[1]); a.remote_id = (body.remote_id || '').replace(/\s/g, '') || null; return json({ ...a, overrides: {}, effective_config: null, events: [] }); }
     if (p === '/window' && m === 'GET') return json(win);
     if (p === '/window' && m === 'POST') { win = { open: true, open_until: new Date(Date.now() + 600e3).toISOString(), remaining: body.max }; return json(win); }
     if (p === '/window' && m === 'DELETE') { win = { open: false, open_until: null, remaining: 0 }; return json(win); }
@@ -208,6 +213,32 @@ try {
   await dialog.getByTestId('total-Equipamentos').waitFor(); // closing the machine returns to the company dashboard
   await dialog.getByRole('button', { name: 'Fechar', exact: true }).click(); await dialog.waitFor({ state: 'detached' });
 
+  // remote access: the tool is another product; FullPassword keeps the machine's ID there and opens the link
+  await page.getByRole('tab', { name: 'Empresas' }).click();
+  const tplInput = page.getByLabel('Modelo de URL (https)');
+  await tplInput.fill('http://acesso.exemplo.com/{id}'); await page.getByRole('button', { name: 'Salvar modelo' }).click();
+  await page.getByText(/Modelo inválido/).waitFor();
+  await tplInput.fill('javascript:alert({id})'); await page.getByRole('button', { name: 'Salvar modelo' }).click();
+  await page.getByText(/Modelo inválido/).waitFor();
+  assert.equal(calls.filter((c) => c.method === 'PUT' && c.path === '/api/monitor/remote-settings').length, 0, 'an unsafe template never reaches the server');
+  await tplInput.fill('https://acesso.exemplo.com/connect/{id}'); await page.getByRole('button', { name: 'Salvar modelo' }).click();
+  await page.getByRole('status').filter({ hasText: 'Modelo salvo.' }).waitFor();
+  await page.getByRole('tab', { name: 'Agentes' }).click();
+  await page.getByRole('button', { name: 'Detalhes de PC-2' }).click();
+  await dialog.getByRole('heading', { name: 'Acesso remoto' }).waitFor();
+  assert.equal(await dialog.getByRole('link', { name: /Abrir no RustDesk/ }).count(), 0, 'no ID, no links');
+  await dialog.getByLabel('ID na ferramenta de acesso remoto').fill('../etc'); await dialog.getByRole('button', { name: 'Salvar ID' }).click();
+  await dialog.getByText(/ID inválido/).waitFor();
+  assert.equal(calls.filter((c) => c.method === 'PUT' && c.path.endsWith('/remote')).length, 0, 'an invalid ID never reaches the server');
+  await dialog.getByLabel('ID na ferramenta de acesso remoto').fill('123 456 789'); await dialog.getByRole('button', { name: 'Salvar ID' }).click();
+  await dialog.getByRole('link', { name: /Abrir no RustDesk/ }).waitFor();
+  assert.deepEqual(calls.find((c) => c.method === 'PUT' && c.path.endsWith('/remote')).body, { remote_id: '123456789' }, 'spaces are removed before sending');
+  assert.equal(await dialog.getByRole('link', { name: /Abrir no RustDesk/ }).getAttribute('href'), 'rustdesk://connection/new/123456789');
+  const web = dialog.getByRole('link', { name: /Abrir no navegador/ });
+  assert.equal(await web.getAttribute('href'), 'https://acesso.exemplo.com/connect/123456789');
+  assert.equal(await web.getAttribute('rel'), 'noopener noreferrer'); assert.equal(await web.getAttribute('target'), '_blank');
+  await dialog.getByRole('button', { name: 'Fechar', exact: true }).click(); await dialog.waitFor({ state: 'detached' });
+
   // enrollment: window + the link list (token is never listed again)
   await page.getByRole('tab', { name: 'Inscrição e links' }).click();
   await page.getByRole('button', { name: 'Abrir janela' }).click(); await page.getByRole('status').filter({ hasText: 'Aberta até' }).waitFor();
@@ -229,7 +260,7 @@ try {
   await dialog.getByRole('button', { name: 'Salvar' }).click(); await dialog.getByText('JSON inválido.').waitFor();
   assert.equal(calls.filter((c) => c.method === 'POST' && c.path === '/api/monitor/profiles').length, 1, 'invalid JSON never reaches the server');
   assert.deepEqual(errors, []);
-  console.log(JSON.stringify({ monitoring: 'PASS', list: 'filters + search + counts', approve: 'company required', detail: 'two-step revoke', companies: 'own registry + link + dashboard', telemetry: 'gauges, charts, periods, empty state, dark contrast, phone', enrollment: 'window + links', profiles: 'builtin read-only, JSON validated' }));
+  console.log(JSON.stringify({ monitoring: 'PASS', list: 'filters + search + counts', approve: 'company required', detail: 'two-step revoke', companies: 'own registry + link + dashboard', remote: 'ID + links, unsafe values never sent', telemetry: 'gauges, charts, periods, empty state, dark contrast, phone', enrollment: 'window + links', profiles: 'builtin read-only, JSON validated' }));
 } finally {
   await browser?.close(); await vite.close();
 }

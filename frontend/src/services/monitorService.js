@@ -35,3 +35,6 @@ export const removeMonitorCompany = async (id) => (await api.delete(`/monitor/co
 export const getInstallInfo = async (token) => (await axios.post(`${api.defaults.baseURL}/monitor/agent/install-info`, { token }, { withCredentials: false })).data;
 export const getMonitorAgentTelemetry = async (id, range) => (await api.get(`/monitor/agents/${enc(id)}/telemetry`, { params: { range } })).data;
 export const getMonitorCompanyOverview = async (id) => (await api.get(`/monitor/companies/${enc(id)}/overview`)).data;
+export const setMonitorAgentRemote = async (id, remoteId) => (await api.put(`/monitor/agents/${enc(id)}/remote`, { remote_id: remoteId })).data;
+export const getMonitorRemoteSettings = async () => (await api.get('/monitor/remote-settings')).data;
+export const saveMonitorRemoteSettings = async (urlTemplate) => (await api.put('/monitor/remote-settings', { url_template: urlTemplate })).data;

@@ -5,6 +5,7 @@ import LinkDialog from './LinkDialog';
 import CompanyOverview from './CompanyOverview';
 import AgentDetail from './AgentDetail';
 import ApproveDialog from './ApproveDialog';
+import RemoteSettings from './RemoteSettings';
 import { removeMonitorCompany } from '../../services/monitorService';
 import { describeError } from '../../utils/spfbl';
 import { dangerButton, primaryButton, secondaryButton } from './ui';
@@ -29,6 +30,7 @@ export default function CompaniesTab({ companies, profiles, onChanged }) {
         <button type="button" className={primaryButton} onClick={() => setEditing(null)}><Plus className="mr-1 h-4 w-4" aria-hidden="true" />Nova empresa</button>
       </div>
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+      <RemoteSettings />
       <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-700">
         <table className="w-full text-left text-sm">
           <caption className="sr-only">Empresas monitoradas</caption>

@@ -153,6 +153,30 @@ async function run() {
   assert.equal((await call('GET', '/api/monitor/companies/' + id(10) + '/overview', { user: 'user' })).status, 403);
   assert.ok(!dash.text.includes(agent.publicKey), 'the dashboard never carries key material');
 
+  // Remote access link: an ID per machine and one URL template. FullPassword never performs remote control; it only stores what the browser needs.
+  assert.equal((await call('GET', '/api/monitor/remote-settings', { user: 'admin' })).body.url_template, null, 'off by default');
+  for (const bad of ['http://acesso.exemplo.com/{id}', 'https://acesso.exemplo.com/connect', 'https://acesso.exemplo.com/{id}/{id}', 'https://u:p@acesso.exemplo.com/{id}', 'javascript:alert({id})', 'https://acesso.exemplo.com/{id}#x', 'https://localhost/{id}', 'https://acesso.exemplo.com/a b/{id}', 'https://acesso.exemplo.com/{id}"onmouseover', 'https://acesso.exemplo.com/{id}}', 'https://acesso.exemplo.com/{nome}/{id}', 'rustdesk://connection/new/{id}']) {
+    const r = await call('PUT', '/api/monitor/remote-settings', { user: 'admin', body: { url_template: bad } });
+    assert.equal(r.status, 400, `template refused: ${bad}`); assert.equal(r.body.code, 'MONITOR_REMOTE_TEMPLATE_INVALID');
+  }
+  assert.equal((await call('PUT', '/api/monitor/remote-settings', { user: 'user', body: { url_template: 'https://acesso.exemplo.com/{id}' } })).status, 403, 'Super Admin only');
+  const tpl = await call('PUT', '/api/monitor/remote-settings', { user: 'admin', body: { url_template: 'https://acesso.exemplo.com/connect/{id}?view=1' } });
+  assert.equal(tpl.status, 200); assert.equal(tpl.body.url_template, 'https://acesso.exemplo.com/connect/{id}?view=1');
+  const remote = (value) => call('PUT', `/api/monitor/agents/${agent.id}/remote`, { user: 'admin', body: { remote_id: value } });
+  for (const bad of ['ab', 'x'.repeat(65), '123 456; rm -rf', '../etc', '<script>', '1234567"', '-1234567']) assert.equal((await remote(bad)).status, 400, `ID refused: ${bad}`);
+  assert.equal((await call('PUT', `/api/monitor/agents/${agent.id}/remote`, { user: 'user', body: { remote_id: '123456789' } })).status, 403);
+  const withId = await remote('123 456 789'); // spaces are how people copy RustDesk IDs; they are removed
+  assert.equal(withId.status, 200); assert.equal(withId.body.remote_id, '123456789');
+  assert.equal((await call('GET', `/api/monitor/agents/${agent.id}`, { user: 'admin' })).body.remote_id, '123456789');
+  assert.equal((await remote('')).body.remote_id, null, 'an empty value clears it');
+  await remote('987654321');
+  const remoteEvents = (await pg.query("SELECT detail FROM monitor_agent_events WHERE agent_id = $1 AND kind = 'remote_changed'", [agent.id])).rows;
+  assert.ok(remoteEvents.length >= 2 && JSON.stringify(remoteEvents).includes('987654321') === false, 'the history records that it changed, not the ID');
+  assert.equal((await call('PUT', '/api/monitor/remote-settings', { user: 'admin', body: { url_template: '' } })).body.url_template, null, 'an empty template turns the browser link off');
+  await call('PUT', '/api/monitor/remote-settings', { user: 'admin', body: { url_template: 'https://acesso.exemplo.com/connect/{id}' } });
+  const pendingRemote = await call('PUT', `/api/monitor/agents/${id(9999)}/remote`, { user: 'admin', body: { remote_id: '123456789' } });
+  assert.equal(pendingRemote.status, 404);
+
   // Revocation closes the door
   assert.equal((await call('POST', `/api/monitor/agents/${agent.id}/revoke`, { user: 'admin' })).status, 200);
   const revoked = await beat();
@@ -190,10 +214,10 @@ async function run() {
 
   const audits = (await pg.query("SELECT action, status, metadata FROM system_audit_events WHERE action LIKE 'monitor_%' ORDER BY created_at")).rows;
   const names = audits.map((a) => a.action);
-  for (const wanted of ['monitor_invite_created', 'monitor_agent_approved', 'monitor_agent_config_changed', 'monitor_agent_revoked', 'monitor_agent_removed', 'monitor_company_created', 'monitor_company_updated', 'monitor_company_removed']) assert.ok(names.includes(wanted), `audited: ${wanted}`);
+  for (const wanted of ['monitor_invite_created', 'monitor_agent_approved', 'monitor_agent_config_changed', 'monitor_agent_revoked', 'monitor_agent_removed', 'monitor_company_created', 'monitor_company_updated', 'monitor_company_removed', 'monitor_agent_remote_changed', 'monitor_remote_settings_changed']) assert.ok(names.includes(wanted), `audited: ${wanted}`);
   assert.ok(audits.some((a) => a.action === 'monitor_agent_config_changed' && a.status === 'failed'), 'failures are audited too');
   const dump = JSON.stringify(audits);
-  assert.ok(!dump.includes(invite.body.token) && !dump.includes(agent.publicKey) && !dump.includes('calc.exe'), 'no secrets or payload values in the audit trail');
+  assert.ok(!dump.includes(invite.body.token) && !dump.includes(agent.publicKey) && !dump.includes('calc.exe') && !dump.includes('987654321'), 'no secrets or payload values in the audit trail');
 
   server.close();
   console.log('test-monitor-agents-http: ok');

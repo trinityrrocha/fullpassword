@@ -14,7 +14,7 @@ export const TONES = Object.freeze({
 });
 const EVENT_LABELS = Object.freeze({
   enrolled: 'Inscrito', approved: 'Aprovado', rejected: 'Rejeitado', suspended: 'Suspenso', resumed: 'Reativado', revoked: 'Revogado', renamed: 'Renomeado',
-  linked: 'Vínculo alterado', profile_changed: 'Perfil alterado', config_changed: 'Configuração alterada', duplicate_detected: 'Identidade duplicada detectada'
+  linked: 'Vínculo alterado', remote_changed: 'Acesso remoto alterado', profile_changed: 'Perfil alterado', config_changed: 'Configuração alterada', duplicate_detected: 'Identidade duplicada detectada'
 });
 export const eventLabel = (kind) => EVENT_LABELS[kind] || kind;
 export const INVITE_STATUS = Object.freeze({ active: 'Ativo', used: 'Usado', expired: 'Expirado', revoked: 'Revogado' });
@@ -60,3 +60,28 @@ export const ageLabel = (iso, now = Date.now()) => {
 export const TONE_TEXT = Object.freeze({ green: 'text-emerald-800', amber: 'text-amber-900', red: 'text-red-800', slate: 'text-slate-600' });
 // SVG fills (literal class names, so Tailwind generates them), with a lighter shade on the dark theme.
 export const TONE_BAR = Object.freeze({ green: 'fill-emerald-600 dark:fill-emerald-400', amber: 'fill-amber-500 dark:fill-amber-300', red: 'fill-red-600 dark:fill-red-400', slate: 'fill-slate-400' });
+
+// ---- remote access links --------------------------------------------------------------------------------------------------------
+// FullPassword does not perform remote control: it keeps the machine's ID in the remote tool and opens that tool's link. The links are built
+// here from values the server already validated, and checked again, so a stored value can never turn into a script or a foreign scheme.
+const REMOTE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$/;
+export const isRemoteId = (value) => REMOTE_ID.test(String(value || ''));
+export const remoteLinks = (remoteId, template) => {
+  if (!isRemoteId(remoteId)) return { desktop: null, browser: null };
+  const id = encodeURIComponent(remoteId);
+  let browser = null;
+  if (typeof template === 'string' && template.split('{id}').length === 2) {
+    try {
+      const url = new URL(template.replace('{id}', id));
+      if (url.protocol === 'https:' && !url.username && !url.password) browser = url.toString();
+    } catch { browser = null; }
+  }
+  return { desktop: `rustdesk://connection/new/${id}`, browser };
+};
+export const validRemoteTemplate = (value) => {
+  const v = String(value || '').trim();
+  if (!v) return true;
+  const unsafe = [...v].some((ch) => ch.charCodeAt(0) <= 32 || ch.charCodeAt(0) === 127 || '"\'<>\\`'.includes(ch)); // controls, spaces and characters that could break out of an attribute
+  if (v.length > 300 || unsafe || v.split('{id}').length !== 2 || /[{}]/.test(v.replace('{id}', ''))) return false;
+  try { const url = new URL(v.replace('{id}', 'ID')); return url.protocol === 'https:' && !url.username && !url.password && !url.hash && url.hostname.includes('.'); } catch { return false; }
+};
