@@ -60,7 +60,9 @@ try {
     const m = req.method(); const p = url.pathname.replace('/api/monitor', '');
     if (url.pathname === '/api/clients') return json({ error: 'o painel não depende de clientes' }, 500);
     if (p === '/companies' && m === 'GET') return json({ companies });
-    if (p === '/companies' && m === 'POST') { companies = [...companies, { id: uid(902), name: body.name, responsible: body.responsible, agents: 0, active_links: 0 }]; return json(companies.at(-1), 201); }
+    if (p === '/companies' && m === 'POST') { companies = [...companies, { id: uid(902), name: body.name, responsible: body.responsible, remote_install_url: body.remote_install_url, agents: 0, active_links: 0 }]; return json(companies.at(-1), 201); }
+    const companyPut = p.match(/^\/companies\/([^/]+)$/);
+    if (companyPut && m === 'PUT') { const c = companies.find((x) => x.id === companyPut[1]); Object.assign(c, { name: body.name, responsible: body.responsible, remote_install_url: body.remote_install_url }); return json(c); }
     if (p === '/profiles' && m === 'GET') return json({ profiles });
     if (p === '/profiles' && m === 'POST') { profiles = [...profiles, { id: uid(850), slug: null, name: body.name, description: body.description, builtin: false, active: true, settings: body.settings, agents: 0 }]; return json({ id: uid(850) }, 201); }
     if (p === '/agents' && m === 'GET') {
@@ -193,7 +195,15 @@ try {
   await page.getByRole('button', { name: 'Nova empresa' }).click();
   await dialog.getByRole('button', { name: 'Salvar' }).click(); await dialog.getByText('Informe o nome da empresa.').waitFor();
   await dialog.getByLabel('Nome').fill('Padaria Central'); await dialog.getByLabel('Responsável').fill('Maria'); await dialog.getByRole('button', { name: 'Salvar' }).click(); await dialog.waitFor({ state: 'detached' });
-  assert.deepEqual(calls.find((c) => c.method === 'POST' && c.path === '/api/monitor/companies').body, { name: 'Padaria Central', responsible: 'Maria' });
+  assert.deepEqual(calls.find((c) => c.method === 'POST' && c.path === '/api/monitor/companies').body, { name: 'Padaria Central', responsible: 'Maria', remote_install_url: null });
+  // the install link of the remote-access agent: validated here, shown as a safe external link
+  await page.getByRole('button', { name: 'Editar Padaria Central' }).click();
+  await dialog.getByLabel(/Link de instalação do acesso remoto/).fill('http://acesso.exemplo.com/agentinvite?c=x'); await dialog.getByRole('button', { name: 'Salvar' }).click();
+  await dialog.getByText(/Link de instalação inválido/).waitFor();
+  assert.equal(calls.filter((c) => c.method === 'PUT' && c.path.startsWith('/api/monitor/companies/')).length, 0, 'an invalid link never reaches the server');
+  await dialog.getByLabel(/Link de instalação do acesso remoto/).fill('https://acesso.exemplo.com/agentinvite?c=AbC123'); await dialog.getByRole('button', { name: 'Salvar' }).click(); await dialog.waitFor({ state: 'detached' });
+  const installLink = page.getByRole('link', { name: 'Instalar o acesso remoto em Padaria Central' }); await installLink.waitFor();
+  assert.equal(await installLink.getAttribute('href'), 'https://acesso.exemplo.com/agentinvite?c=AbC123'); assert.equal(await installLink.getAttribute('rel'), 'noopener noreferrer');
   await page.getByRole('row', { name: /Padaria Central/ }).getByRole('button', { name: /Gerar link/ }).click();
   await dialog.getByLabel('Unidade (opcional)').fill('Matriz'); await dialog.getByLabel(/Máx\. de equipamentos/).fill('3');
   assert.equal(await dialog.getByLabel(/Aprovar automaticamente/).isChecked(), false, 'auto-approve is off by default');

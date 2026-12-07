@@ -60,6 +60,17 @@ const nodeId = (value) => {
   return text;
 };
 
+// The agent invitation link of a company, as MeshCentral gives it (https, a host name, no credentials, no fragment; the query holds the invite code).
+const installUrl = (value) => {
+  if (value === undefined || value === null || String(value).trim() === '') return null;
+  const invalid = () => new MeshError('Link de instalação inválido: use um endereço https com nome de host (sem IP, usuário ou senha). Ex.: https://acesso.exemplo.com/agentinvite?c=…', 'MONITOR_MESH_INSTALL_URL_INVALID');
+  const text = String(value).trim();
+  if (text.length > 300 || /[\u0000-\u0020\u007f"'<>\\`]/.test(text)) throw invalid();
+  let url; try { url = new URL(text); } catch { throw invalid(); }
+  if (url.protocol !== 'https:' || url.username || url.password || url.hash || !url.hostname.includes('.') || net.isIP(url.hostname.replace(/^\[|\]$/g, ''))) throw invalid();
+  return url.href;
+};
+
 // `user/<domain>/<lowercase name>`: how MeshCentral identifies a user.
 const userId = (domain, name) => `user/${domain}/${String(name).toLowerCase()}`;
 
@@ -121,4 +132,4 @@ const testConnection = async (base, { request = https.request, timeoutMs = 5000 
   });
 };
 
-module.exports = { MeshError, VIEWS, baseUrl, loginKey, keyFingerprint, meshUser, meshDomain, tokenMinutes, nodeId, userId, loginToken, decodeLoginToken, sessionUrl, testConnection, forbiddenAddress, NODE_ID };
+module.exports = { MeshError, VIEWS, baseUrl, loginKey, keyFingerprint, meshUser, meshDomain, tokenMinutes, nodeId, installUrl, userId, loginToken, decodeLoginToken, sessionUrl, testConnection, forbiddenAddress, NODE_ID };

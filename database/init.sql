@@ -823,3 +823,5 @@ ALTER TABLE monitor_settings ADD COLUMN IF NOT EXISTS mesh_embed BOOLEAN NOT NUL
 
 ALTER TABLE monitor_agents ADD COLUMN IF NOT EXISTS mesh_node_id VARCHAR(80);
 
+ALTER TABLE monitor_companies ADD COLUMN IF NOT EXISTS remote_install_url VARCHAR(300);
+

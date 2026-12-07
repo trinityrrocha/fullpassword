@@ -239,7 +239,7 @@ async function run() {
   const company = await call('POST', '/api/monitor/companies', { user: 'admin', body: { name: 'Loja do Zé', responsible: 'José Silva' } });
   assert.equal(company.status, 201); assert.equal(company.body.responsible, 'José Silva');
   assert.equal((await call('POST', '/api/monitor/companies', { user: 'admin', body: { name: 'loja do zé' } })).status, 409);
-  assert.equal((await call('PUT', `/api/monitor/companies/${company.body.id}`, { user: 'admin', body: { name: 'Loja do Zé', responsible: 'Zé Silva' } })).body.responsible, 'Zé Silva');
+  assert.equal((await call('PUT', `/api/monitor/companies/${company.body.id}`, { user: 'admin', body: { name: 'Loja do Zé', responsible: 'Zé Silva', remote_install_url: 'https://acesso.exemplo.com/agentinvite?c=AbC123' } })).body.remote_install_url, 'https://acesso.exemplo.com/agentinvite?c=AbC123');
   assert.equal((await call('GET', '/api/monitor/companies/not-a-uuid', { user: 'admin' })).status, 404);
   const shared = await call('POST', '/api/monitor/invites', { user: 'admin', body: { company_id: company.body.id, unit: 'Caixa', max_uses: 3, ttl_minutes: 600 } });
   assert.equal(shared.status, 201);
