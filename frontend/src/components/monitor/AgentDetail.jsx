@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import FormDialog from '../FormDialog';
 import StatusBadge from './StatusBadge';
+import TelemetryPanel from './TelemetryPanel';
 import { getMonitorAgent, monitorAgentAction, renameMonitorAgent, linkMonitorAgent, setMonitorAgentProfile, setMonitorAgentOverrides, removeMonitorAgent } from '../../services/monitorService';
 import { describeError, formatDateTime } from '../../utils/spfbl';
 import { eventLabel, formatSettingsJson, parseSettingsJson } from '../../utils/monitor';
@@ -48,7 +49,7 @@ export default function AgentDetail({ agentId, companies, profiles, onClose, onC
 
   const managed = agent && ['approved', 'suspended'].includes(agent.state);
   return (
-    <FormDialog title={agent?.name || 'Equipamento'} description="Detalhes do agente de monitoramento" onClose={onClose} busy={busy} guardChanges={false} size="lg"
+    <FormDialog title={agent?.name || 'Equipamento'} description="Detalhes do agente de monitoramento" onClose={onClose} busy={busy} guardChanges={false} size="xl"
       footer={<button type="button" className={secondaryButton} onClick={onClose}>Fechar</button>}>
       {!agent && !error && <p className="text-sm text-slate-600">Carregando…</p>}
       {error && <p role="alert" className="mb-3 text-sm text-red-700">{error}</p>}
@@ -76,7 +77,9 @@ export default function AgentDetail({ agentId, companies, profiles, onClose, onC
 
           <section aria-label="Internet e hardware" className={cardClass}>
             <h3 className="mb-1 text-sm font-semibold">Internet e hardware</h3>
-            <p className="text-sm text-slate-600 dark:text-slate-300">Latência, perda, CPU, memória e disco aparecem aqui quando a coleta de telemetria for ativada (fase seguinte).</p>
+            {agent.state === 'approved' || agent.state === 'suspended'
+              ? <TelemetryPanel agentId={agent.id} />
+              : <p className="text-sm text-slate-600 dark:text-slate-300">As leituras começam depois que o equipamento é aprovado.</p>}
           </section>
 
           {agent.state === 'pending' && (

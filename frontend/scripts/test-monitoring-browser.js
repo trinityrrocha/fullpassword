@@ -51,7 +51,7 @@ try {
     assert.equal(url.origin, origin);
     if (!url.pathname.startsWith('/api/')) return route.continue();
     const body = req.postData() ? req.postDataJSON() : {};
-    calls.push({ method: req.method(), path: url.pathname, body });
+    calls.push({ method: req.method(), path: url.pathname, search: url.search, body });
     const json = (data, status = 200) => route.fulfill({ status, json: data });
     const m = req.method(); const p = url.pathname.replace('/api/monitor', '');
     if (url.pathname === '/api/clients') return json({ error: 'o painel não depende de clientes' }, 500);
@@ -73,6 +73,25 @@ try {
       if (match[2] === 'revoke') Object.assign(a, { state: 'revoked', online: false });
       if (match[2] === 'reject') Object.assign(a, { state: 'rejected' });
       return json({ id: a.id, state: a.state });
+    }
+    const telem = url.pathname.match(/^\/api\/monitor\/agents\/([^/]+)\/telemetry$/);
+    if (telem && m === 'GET') {
+      if (telem[1] === uid(2)) return json({ agent_id: telem[1], range: url.searchParams.get('range'), bucket_seconds: 900, series: { ping: {}, cpu: [], memory: [], disk: {} } });
+      const pts = (fn) => Array.from({ length: 12 }, (_, i) => ({ t: new Date(Date.now() - (11 - i) * 300e3).toISOString(), ...fn(i) }));
+      return json({ agent_id: telem[1], range: url.searchParams.get('range'), bucket_seconds: 300, series: {
+        ping: { '1.1.1.1': pts((i) => (i === 5 ? { loss_pct: 100, latency_ms: null, jitter_ms: null } : { loss_pct: 0, latency_ms: 20 + i, jitter_ms: 2 })) },
+        cpu: pts((i) => ({ used_pct: 30 + i * 2, max_pct: 80 })), memory: pts(() => ({ used_pct: 71, max_pct: 74, total_bytes: 16 * 2 ** 30, free_bytes: 4.6 * 2 ** 30 })),
+        disk: { 'C:': pts(() => ({ used_pct: 61, max_pct: 61, total_bytes: 500e9, free_bytes: 195e9 })), 'D:': pts(() => ({ used_pct: 92, max_pct: 92, total_bytes: 1e12, free_bytes: 80e9 })) }
+      } });
+    }
+    const dash = url.pathname.match(/^\/api\/monitor\/companies\/([^/]+)\/overview$/);
+    if (dash && m === 'GET') {
+      const now = new Date().toISOString();
+      return json({ company: { id: dash[1], name: 'Empresa Alfa' }, totals: { agents: 3, online: 1, offline: 1, pending: 1 }, agents: [
+        { id: uid(1), name: 'PC-1', hostname: 'PC-1', unit: 'Matriz', state: 'approved', online: true, last_seen_at: now, os: 'windows', metrics: { collected_at: now, cpu_pct: 95, memory_pct: 71, disk_pct: 92, loss_pct: 25, latency_ms: 40, ping: [] } },
+        { id: uid(2), name: 'PC-2', hostname: 'PC-2', unit: null, state: 'approved', online: false, last_seen_at: null, os: 'windows', metrics: null },
+        { id: uid(3), name: 'PC-3', hostname: 'PC-3', unit: null, state: 'pending', online: false, last_seen_at: null, os: 'windows', metrics: null }
+      ] });
     }
     match = p.match(/^\/agents\/([^/]+)$/);
     if (match && m === 'GET') { const a = agents.find((x) => x.id === match[1]); return json({ ...a, overrides: {}, effective_config: a.state === 'approved' ? { ping_interval: 10 } : null, events: [{ id: 1, kind: 'enrolled', created_at: new Date().toISOString() }] }); }
@@ -116,16 +135,42 @@ try {
   await dialog.getByRole('button', { name: 'Aprovar', exact: true }).click(); await dialog.waitFor({ state: 'detached' });
   const approve = calls.find((c) => c.path.endsWith('/approve'));
   assert.deepEqual(approve.body, { company_id: uid(901), unit: 'Filial 2', profile_id: uid(801) });
+  await page.getByRole('tab', { name: 'Aguardando aprovação (0)' }).waitFor(); // the counts refresh after the list is reloaded
   assert.equal(await page.getByRole('tab', { name: /Aguardando aprovação/ }).textContent(), 'Aguardando aprovação (0)');
 
   // detail: sections, two-step revoke
   await page.getByRole('button', { name: 'Detalhes de PC-1' }).click();
   await dialog.getByRole('heading', { name: 'Histórico' }).waitFor();
   await dialog.getByRole('heading', { name: 'Internet e hardware' }).waitFor();
+  // telemetry of the machine: latest values as gauges, history as charts, every number also as text
+  await dialog.getByRole('img', { name: /^Latência \(ms\)\./ }).waitFor();
+  assert.equal(await dialog.getByRole('progressbar', { name: 'CPU' }).getAttribute('aria-valuenow'), '52');
+  assert.equal(await dialog.getByRole('progressbar', { name: 'Disco D:' }).getAttribute('aria-valuenow'), '92');
+  assert.match(await dialog.getByRole('img', { name: /^Latência \(ms\)\./ }).locator('title').textContent(), /1\.1\.1\.1: último 31\.0, mínimo 20\.0, máximo 31\.0/, 'the chart states its numbers');
+  await dialog.getByRole('img', { name: /^Perda de pacotes/ }).waitFor();
+  await dialog.getByRole('img', { name: /^CPU \(%\)\./ }).waitFor();
+  await dialog.getByLabel('Período da telemetria').selectOption('6h');
+  await dialog.getByRole('img', { name: /^Latência \(ms\)\./ }).waitFor();
+  assert.ok(calls.some((c) => c.path.endsWith(`/agents/${uid(1)}/telemetry`) && c.body !== undefined), 'the panel reads the agent telemetry');
+  assert.ok(calls.some((c) => c.path.endsWith(`/agents/${uid(1)}/telemetry`) && c.search === '?range=6h'), 'changing the period asks the server for that period');
+  // dark mode: the red value (92 % disk) stays readable on the dialog background
+  const effective = (el) => { let bg = 'rgba(0, 0, 0, 0)'; for (let n = el; n; n = n.parentElement) { const c = getComputedStyle(n).backgroundColor; if (c !== 'rgba(0, 0, 0, 0)' && c !== 'transparent') { bg = c; break; } } return [getComputedStyle(el).color, bg]; };
+  await page.evaluate(() => document.documentElement.classList.add('dark'));
+  const [dfg, dbg] = await dialog.getByText('92%', { exact: true }).first().evaluate(effective);
+  assert.ok(ratio(dfg, dbg) >= 4.5, `dark mode red value contrast ${ratio(dfg, dbg).toFixed(2)} (${dfg} on ${dbg})`);
+  await page.evaluate(() => document.documentElement.classList.remove('dark'));
+  await page.setViewportSize({ width: 420, height: 800 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'no horizontal page scroll on a phone with the charts open');
+  await page.setViewportSize({ width: 1400, height: 900 });
   await dialog.getByRole('button', { name: 'Revogar', exact: true }).click();
   assert.equal(calls.filter((c) => c.path.endsWith('/revoke')).length, 0, 'revoke needs confirmation');
   await dialog.getByRole('button', { name: 'Confirmar: Revogar' }).click();
   await dialog.getByText('Equipamento revogado.').waitFor();
+  await dialog.getByRole('button', { name: 'Fechar', exact: true }).click(); await dialog.waitFor({ state: 'detached' });
+
+  // an approved machine that has not sent readings yet says so, it does not show empty charts
+  await page.getByRole('button', { name: 'Detalhes de PC-2' }).click();
+  await dialog.getByText(/Ainda não há leituras neste período/).waitFor();
   await dialog.getByRole('button', { name: 'Fechar', exact: true }).click(); await dialog.waitFor({ state: 'detached' });
 
   // companies: own registry (name + responsible), then a shareable link bound to it
@@ -144,6 +189,24 @@ try {
   const made = calls.find((c) => c.method === 'POST' && c.path === '/api/monitor/invites').body;
   assert.deepEqual({ ...made, company_id: undefined }, { company_id: undefined, unit: 'Matriz', profile_id: null, ttl_minutes: 1440, max_uses: 3, auto_approve: false });
   await dialog.getByRole('button', { name: 'Já copiei' }).click(); await dialog.waitFor({ state: 'detached' });
+
+  // company dashboard: totals and the latest values of every machine, stale data is not shown as current
+  await page.getByRole('row', { name: /Empresa Alfa/ }).getByRole('button', { name: /^Painel de/ }).click();
+  await dialog.getByTestId('total-Equipamentos').waitFor();
+  assert.deepEqual(await Promise.all(['Equipamentos', 'Online', 'Offline', 'Aguardando aprovação'].map((l) => dialog.getByTestId(`total-${l}`).textContent())), ['3', '1', '1', '1']);
+  const row1 = dialog.getByRole('row', { name: /PC-1/ });
+  assert.match(await row1.textContent(), /95%.*71%.*92%.*40(\.0)? ms.*25%/);
+  assert.match(await dialog.getByRole('row', { name: /PC-2/ }).textContent(), /sem leitura recente/);
+  assert.ok(calls.some((c) => c.path === `/api/monitor/companies/${uid(900)}/overview`), 'reads the overview by company id');
+  await page.evaluate(() => document.documentElement.classList.add('dark'));
+  const [ofg, obg] = await row1.getByText('95%', { exact: true }).evaluate(effective);
+  assert.ok(ratio(ofg, obg) >= 4.5, `dark mode dashboard value contrast ${ratio(ofg, obg).toFixed(2)}`);
+  await page.evaluate(() => document.documentElement.classList.remove('dark'));
+  await dialog.getByRole('button', { name: 'PC-1', exact: true }).click(); // opens the machine from the dashboard
+  await dialog.getByRole('heading', { name: 'Internet e hardware' }).waitFor();
+  await dialog.getByRole('button', { name: 'Fechar', exact: true }).click();
+  await dialog.getByTestId('total-Equipamentos').waitFor(); // closing the machine returns to the company dashboard
+  await dialog.getByRole('button', { name: 'Fechar', exact: true }).click(); await dialog.waitFor({ state: 'detached' });
 
   // enrollment: window + the link list (token is never listed again)
   await page.getByRole('tab', { name: 'Inscrição e links' }).click();
@@ -166,7 +229,7 @@ try {
   await dialog.getByRole('button', { name: 'Salvar' }).click(); await dialog.getByText('JSON inválido.').waitFor();
   assert.equal(calls.filter((c) => c.method === 'POST' && c.path === '/api/monitor/profiles').length, 1, 'invalid JSON never reaches the server');
   assert.deepEqual(errors, []);
-  console.log(JSON.stringify({ monitoring: 'PASS', list: 'filters + search + counts', approve: 'company required', detail: 'two-step revoke', companies: 'own registry + link', enrollment: 'window + links', profiles: 'builtin read-only, JSON validated' }));
+  console.log(JSON.stringify({ monitoring: 'PASS', list: 'filters + search + counts', approve: 'company required', detail: 'two-step revoke', companies: 'own registry + link + dashboard', telemetry: 'gauges, charts, periods, empty state, dark contrast, phone', enrollment: 'window + links', profiles: 'builtin read-only, JSON validated' }));
 } finally {
   await browser?.close(); await vite.close();
 }
