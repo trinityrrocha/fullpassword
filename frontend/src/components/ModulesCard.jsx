@@ -5,7 +5,7 @@ import SettingsAccordionCard from './SettingsAccordionCard';
 import { listModules, setModuleEnabled } from '../services/spfblService';
 import { describeError, MODULES_CHANGED_EVENT } from '../utils/spfbl';
 
-const MODULE_PAGES = Object.freeze({ spfbl: { href: '/mailreport', label: 'Abrir o Mail Report' }, domain_manager: { href: '/domains', label: 'Abrir o Domain Manager' } });
+const MODULE_PAGES = Object.freeze({ spfbl: { href: '/mailreport', label: 'Abrir o Mail Report' }, domain_manager: { href: '/domains', label: 'Abrir o Domain Manager' }, monitor: { href: '/monitoring', label: 'Abrir o Monitoramento' } });
 
 function ModuleRow({ module, busy, onToggle }) {
   const id = useId();

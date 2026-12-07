@@ -60,6 +60,16 @@ Configuração efetiva = padrões, depois perfil, depois ajustes do agente. Perf
 
 `monitor_settings`, `monitor_profiles`, `monitor_enrollment_invites`, `monitor_agents` e `monitor_agent_events` entram no backup. Os nonces anti-replay não entram.
 
+## Painel (Monitoramento > Agentes)
+
+Página `/monitoring`, só para o Super Admin e só com o módulo ativo (menu lateral e cartão em Configurações → Módulos).
+
+- **Agentes**: filtros Todos, Aguardando aprovação, Não vinculados, Online, Offline, Suspensos e Revogados (com contagem), busca por nome, hostname, cliente, unidade ou IP, paginação 20/40/100. Aprovar exige o cliente; unidade e perfil são escolhidos no diálogo. O detalhe mostra resumo, configuração desejada x aplicada, histórico e as ações permitidas no estado atual (renomear, vincular, trocar perfil, ajustes do equipamento, suspender/reativar, revogar e remover; revogar, rejeitar e remover pedem confirmação). Seleção em lote troca o perfil com prévia do impacto antes de confirmar.
+- **Inscrição e convites**: abre/fecha a janela de inscrição (minutos e vagas) e cria convites de uso único; o código aparece uma única vez.
+- **Perfis**: lista, cria, duplica, edita (parâmetros em JSON validados pelo servidor), ativa/desativa e mostra os equipamentos que usam cada perfil. Os três perfis iniciais são somente leitura.
+
+Ainda não há dados de telemetria: a seção "Internet e hardware" do detalhe fica como aviso até a fase de coleta.
+
 ## Fora desta etapa
 
-Painel (Monitoramento > Agentes), notificação de pendentes, telemetria e dashboards, instalador e serviço do Windows, atualização do agente, fila offline e agente Linux. Os testes de instalador, reinicialização e serviço exigem máquinas Windows reais e não são executáveis no ambiente de desenvolvimento atual.
+Notificação de pendentes (sino/e-mail), telemetria e dashboards, instalador e serviço do Windows, atualização do agente, fila offline e agente Linux. Os testes de instalador, reinicialização e serviço exigem máquinas Windows reais e não são executáveis no ambiente de desenvolvimento atual.
