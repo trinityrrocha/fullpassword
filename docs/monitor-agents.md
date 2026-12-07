@@ -116,7 +116,7 @@ Com a configuração aplicada (só agente aprovado), um executor **separado do h
 
 ### Atualização manual do agente
 
-Ainda não há atualização automática. Para trocar o executável: `fpagent uninstall` (**sem** `-purge`), `fpagent install -server https://...` com o novo `fpagent.exe`. A identidade (chave e sequência) fica em `%ProgramData%\FullPassword\Agent`, então o equipamento continua o mesmo, sem convite novo e sem nova aprovação (a CI confere que a impressão digital da chave não muda). A versão aparece no painel e na CI vem carimbada com o commit (`0.2.0+abc1234`).
+Ainda não há atualização automática. Para trocar o executável: `fpagent uninstall` (**sem** `-purge`), `fpagent install -server https://...` com o novo `fpagent.exe`. A identidade (chave e sequência) fica em `%ProgramData%\FullPassword\Agent`, então o equipamento continua o mesmo, sem convite novo e sem nova aprovação. A CI confere no Windows que a pasta de estado sobrevive à reinstalação sem `-purge` e some com `-purge`; que a identidade é relida da pasta é coberto pelos testes do armazenamento (DPAPI incluído) e do agente. A chave só nasce depois que o agente alcança o servidor pela primeira vez, para fixar a identidade da instalação.. A versão aparece no painel e na CI vem carimbada com o commit (`0.2.0+abc1234`).
 
 ## Fora desta etapa
 
