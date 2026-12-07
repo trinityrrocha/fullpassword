@@ -583,6 +583,25 @@ const createService = ({ queryable = db, now = () => Date.now() } = {}) => {
     return getAgent(id);
   });
 
+  // Opens a remote screen: a single-use login token for ONE MeshCentral user, bound to the device. Looking only needs the view-only user;
+  // anything that changes the machine (control, terminal, files) uses the control user. The URL is returned once and never stored.
+  const createMeshSession = (id, input = {}, actorId = null) => asMonitorError(async () => {
+    const agent = await getAgentRow(id);
+    if (agent.state !== 'approved') throw new MonitorError('O equipamento precisa estar aprovado (e não suspenso) para abrir uma sessão remota.', 'MONITOR_AGENT_STATE', 409);
+    const view = input?.view;
+    if (!mesh.VIEWS[view]) throw new MonitorError('Tipo de sessão inválido: use desktop, terminal ou files.', 'MONITOR_MESH_VIEW_INVALID');
+    const control = input?.control === true;
+    if (view !== 'desktop' && !control) throw new MonitorError('Terminal e arquivos exigem o acesso com controle.', 'MONITOR_MESH_VIEW_INVALID');
+    const row = await meshRow();
+    const user = control ? row.mesh_user_control : row.mesh_user_view;
+    if (!row.mesh_base_url || !row.mesh_login_key_enc || !user) throw new MonitorError(`Configure o MeshCentral (endereço, chave e o usuário ${control ? 'com controle' : 'de visualização'}) antes de abrir uma sessão.`, 'MONITOR_MESH_NOT_CONFIGURED', 409);
+    if (!agent.mesh_node_id) throw new MonitorError('Informe o ID do dispositivo no MeshCentral antes de abrir uma sessão.', 'MONITOR_MESH_NODE_MISSING', 409);
+    const minutes = row.mesh_token_minutes || 5;
+    const token = mesh.loginToken({ keyHex: decryptConfigSecret(row.mesh_login_key_enc), user: mesh.userId(row.mesh_domain || '', user), minutes, now: now() });
+    await event(id, 'mesh_session_opened', { companyId: agent.company_id, actorId, detail: { view, control } });
+    return { url: mesh.sessionUrl({ base: row.mesh_base_url, token, node: agent.mesh_node_id, view }), embed: row.mesh_embed === true, view, control, expires_in: minutes * 60, logout_url: `${row.mesh_base_url}/logout` };
+  });
+
   // ---- telemetry (storage and validation live in monitorTelemetry.js) --------------------------------------------------------------
   const telemetry = createTelemetry({ q, now, error: (...args) => new MonitorError(...args) });
   const ingestTelemetry = (agent, input) => telemetry.ingest(agent, input);
@@ -611,7 +630,7 @@ const createService = ({ queryable = db, now = () => Date.now() } = {}) => {
   const purgeTelemetry = () => telemetry.purge();
 
   return {
-    ingestTelemetry, agentTelemetry, companyOverview, purgeTelemetry, setRemote, getRemoteSettings, setRemoteSettings, getMeshSettings, setMeshSettings, testMesh, setMeshNode,
+    ingestTelemetry, agentTelemetry, companyOverview, purgeTelemetry, setRemote, getRemoteSettings, setRemoteSettings, getMeshSettings, setMeshSettings, testMesh, setMeshNode, createMeshSession,
     instance, instanceKey, signConfig, ensureBuiltinProfiles, listProfiles, createProfile, updateProfile, duplicateProfile, setProfileActive, profileAgents,
     listCompanies, createCompany, updateCompany, removeCompany, installInfo,
     createInvite, listInvites, revokeInvite, windowStatus, openWindow, closeWindow, enroll, authenticate, heartbeat,

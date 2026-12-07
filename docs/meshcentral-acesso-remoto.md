@@ -169,3 +169,14 @@ Um primeiro laboratório rodou no ambiente de desenvolvimento, **sem Windows e s
 
 - https://github.com/Ylianst/MeshCentral (README, licença, releases, advisories)
 - https://docs.meshcentral.com/ (guia do usuário, instalação rápida, agentes, tokens, segurança, MeshCtrl, plugins)
+
+## Abrir a sessão pelo painel
+
+No detalhe de um equipamento aprovado com o ID do MeshCentral preenchido, o painel mostra **Ver a tela**, **Controlar a tela**, **Terminal** e **Arquivos**.
+
+- Cada clique pede a senha do operador de novo (por equipamento) e gera um acesso de uso único, válido por poucos minutos (1 a 30, configurável).
+- **Ver a tela** usa o usuário somente de visualização. Controle, terminal e arquivos usam o usuário de controle.
+- Equipamento pendente, suspenso ou revogado não abre sessão.
+- O endereço de acesso não é guardado; a auditoria registra só quem abriu, o equipamento, o tipo e se foi com controle.
+- Com **Abrir nesta página** ligado, a tela aparece dentro do FullPassword. Isso exige `frame-src 'self' https://<endereço do MeshCentral>` no `docker/nginx.conf` e `allowedFramingOrigins` no MeshCentral. Sem isso, deixe desligado e a sessão abre em nova aba.
+- Ao encerrar, o painel envia o quadro para `/logout` do MeshCentral, para não deixar uma sessão aberta no navegador. Recomenda-se também um tempo de sessão curto no MeshCentral.

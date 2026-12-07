@@ -47,10 +47,11 @@ try {
   const mesh = { base_url: null, domain: '', user_view: null, user_control: null, token_minutes: 5, embed: false, key: null };
   const meshState = () => ({ base_url: mesh.base_url, domain: mesh.domain, user_view: mesh.user_view, user_control: mesh.user_control, token_minutes: mesh.token_minutes, embed: mesh.embed, key_configured: Boolean(mesh.key), key_fingerprint: mesh.key ? 'ab12cd34' : null });
   let invites = []; let win = { open: false, open_until: null, remaining: 0 };
-  const calls = [];
+  const calls = []; const meshHits = [];
   const counts = () => ({ all: agents.length, pending: agents.filter((a) => a.state === 'pending').length, unlinked: agents.filter((a) => !a.company_id).length, online: agents.filter((a) => a.online).length, offline: agents.filter((a) => a.state === 'approved' && !a.online).length, suspended: agents.filter((a) => a.state === 'suspended').length, revoked: agents.filter((a) => a.state === 'revoked').length });
   await page.route('**/*', async (route) => {
     const req = route.request(); const url = new URL(req.url());
+    if (url.origin === 'https://acesso.exemplo.com') { meshHits.push(url.pathname); return route.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html><title>MeshCentral</title>' }); } // the stand-in MeshCentral
     assert.equal(url.origin, origin);
     if (!url.pathname.startsWith('/api/')) return route.continue();
     const body = req.postData() ? req.postDataJSON() : {};
@@ -103,6 +104,8 @@ try {
     if (p === '/mesh-settings' && m === 'GET') return json(meshState());
     if (p === '/mesh-settings' && m === 'PUT') { Object.assign(mesh, Object.fromEntries(Object.entries(body).filter(([k]) => ['base_url', 'domain', 'user_view', 'user_control', 'token_minutes', 'embed'].includes(k)).map(([k, v]) => [k, v === '' ? null : v]))); if (body.login_key) mesh.key = body.login_key; if (body.clear_key) mesh.key = null; return json(meshState()); }
     if (p === '/mesh-settings/test' && m === 'POST') return json({ ok: true, status: 200, ms: 42 });
+    const sessionRoute = p.match(/^\/agents\/([^/]+)\/mesh-session$/);
+    if (sessionRoute && m === 'POST') return json({ url: `https://acesso.exemplo.com/?login=SYNTHETIC_TOKEN&viewmode=${body.view === 'desktop' ? 11 : 12}&gotonode=x&hide=15`, embed: mesh.embed, view: body.view, control: body.control, expires_in: 300, logout_url: 'https://acesso.exemplo.com/logout' });
     const meshNodeRoute = p.match(/^\/agents\/([^/]+)\/mesh-node$/);
     if (meshNodeRoute && m === 'PUT') { const a = agents.find((x) => x.id === meshNodeRoute[1]); a.mesh_node_id = body.mesh_node_id || null; return json({ ...a, overrides: {}, effective_config: null, events: [] }); }
     if (p === '/remote-settings' && m === 'GET') return json({ url_template: remoteTemplate });
@@ -257,6 +260,7 @@ try {
   assert.ok(calls.some((c) => c.method === 'PUT' && c.path === '/api/monitor/mesh-settings' && c.body.clear_key === true), 'removing the key is explicit');
   await meshCard.getByLabel(/Chave de token/).waitFor();
   assert.match(await meshCard.getByLabel(/Chave de token/).getAttribute('placeholder'), /Cole a chave/);
+  Object.assign(mesh, { base_url: 'https://acesso.exemplo.com', user_view: 'visualizador', user_control: 'tecnico', embed: true, key: KEY }); // configured again for the session part
   await page.getByRole('tab', { name: 'Agentes' }).click();
   await page.getByRole('button', { name: 'Detalhes de PC-2' }).click();
   await dialog.getByRole('heading', { name: 'Acesso remoto' }).waitFor();
@@ -279,6 +283,24 @@ try {
   const web = dialog.getByRole('link', { name: /Abrir no navegador/ });
   assert.equal(await web.getAttribute('href'), 'https://acesso.exemplo.com/connect/123456789');
   assert.equal(await web.getAttribute('rel'), 'noopener noreferrer'); assert.equal(await web.getAttribute('target'), '_blank');
+  // remote session: one click, one single-use login, shown inside the panel
+  assert.equal(await dialog.getByRole('button', { name: 'Terminal' }).count(), 1);
+  await dialog.getByRole('button', { name: 'Controlar a tela' }).click();
+  const frameEl = page.locator('iframe[title^="Tela remota"]'); await frameEl.waitFor();
+  assert.deepEqual(calls.filter((c) => c.path.endsWith('/mesh-session')).map((c) => c.body), [{ view: 'desktop', control: true }]);
+  assert.match(await frameEl.getAttribute('src'), /^https:\/\/acesso\.exemplo\.com\/\?login=SYNTHETIC_TOKEN/);
+  assert.equal(await frameEl.getAttribute('referrerpolicy'), 'no-referrer');
+  assert.match(await frameEl.getAttribute('sandbox'), /allow-scripts/); assert.doesNotMatch(await frameEl.getAttribute('sandbox'), /allow-top-navigation/);
+  await page.getByRole('button', { name: 'Encerrar sessão' }).click();
+  await frameEl.waitFor({ state: 'detached' });
+  assert.ok(meshHits.includes('/logout'), 'closing sends the frame to the MeshCentral logout');
+  assert.equal(await page.getByText('SYNTHETIC_TOKEN').count(), 0, 'the login address does not stay in the page');
+  // without embedding it opens a new tab (no frame permission needed)
+  mesh.embed = false;
+  await dialog.getByRole('button', { name: 'Fechar', exact: true }).click(); await dialog.waitFor({ state: 'detached' });
+  await page.getByRole('button', { name: 'Detalhes de PC-2' }).click();
+  const [popup] = await Promise.all([page.waitForEvent('popup'), dialog.getByRole('button', { name: 'Ver a tela' }).click()]);
+  assert.match(popup.url(), /^https:\/\/acesso\.exemplo\.com\//); await popup.close();
   await dialog.getByRole('button', { name: 'Fechar', exact: true }).click(); await dialog.waitFor({ state: 'detached' });
 
   // enrollment: window + the link list (token is never listed again)
