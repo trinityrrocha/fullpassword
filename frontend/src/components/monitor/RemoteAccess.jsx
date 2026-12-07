@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react';
 import { ExternalLink } from 'lucide-react';
-import { getMonitorRemoteSettings, setMonitorAgentRemote } from '../../services/monitorService';
+import { getMonitorRemoteSettings, setMonitorAgentMeshNode, setMonitorAgentRemote } from '../../services/monitorService';
 import { describeError } from '../../utils/spfbl';
-import { isRemoteId, remoteLinks } from '../../utils/monitor';
+import { isMeshNodeId, isRemoteId, remoteLinks } from '../../utils/monitor';
 import { cardClass, fieldClass, secondaryButton } from './ui';
 
 // Remote access is done by another tool (RustDesk, CortenDesk, DWService...). Here the machine's ID in that tool is kept and its link is opened.
 export default function RemoteAccess({ agent, onSaved }) {
   const [value, setValue] = useState(agent.remote_id || '');
+  const [meshValue, setMeshValue] = useState(agent.mesh_node_id || '');
   const [template, setTemplate] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -26,6 +27,14 @@ export default function RemoteAccess({ agent, onSaved }) {
     catch (e) { setError(describeError(e, 'Não foi possível salvar o ID de acesso remoto.')); }
     finally { setBusy(false); }
   };
+  const meshCleaned = meshValue.trim();
+  const saveMesh = async () => {
+    if (meshCleaned && !isMeshNodeId(meshCleaned)) { setError('ID inválido: ele começa com node// e tem 64 caracteres, como o MeshCentral mostra.'); return; }
+    setBusy(true); setError('');
+    try { await setMonitorAgentMeshNode(agent.id, meshCleaned); await onSaved(); }
+    catch (e) { setError(describeError(e, 'Não foi possível salvar o ID do MeshCentral.')); }
+    finally { setBusy(false); }
+  };
   const links = remoteLinks(agent.remote_id, template);
 
   return (
@@ -35,6 +44,10 @@ export default function RemoteAccess({ agent, onSaved }) {
       <div className="flex flex-wrap items-end gap-2">
         <label className="text-sm">ID na ferramenta de acesso remoto<input value={value} onChange={(e) => setValue(e.target.value)} maxLength={70} autoComplete="off" spellCheck={false} className={`${fieldClass} mt-1 block w-56`} placeholder="Ex.: 123 456 789" /></label>
         <button type="button" className={secondaryButton} disabled={busy || cleaned === (agent.remote_id || '')} onClick={save}>Salvar ID</button>
+      </div>
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="min-w-0 flex-1 text-sm">ID do dispositivo no MeshCentral<input value={meshValue} onChange={(e) => setMeshValue(e.target.value)} maxLength={80} autoComplete="off" spellCheck={false} className={`${fieldClass} mt-1 block w-full font-mono text-xs`} placeholder="node//…" /></label>
+        <button type="button" className={secondaryButton} disabled={busy || meshCleaned === (agent.mesh_node_id || '')} onClick={saveMesh}>Salvar ID do MeshCentral</button>
       </div>
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
       {links.desktop && (

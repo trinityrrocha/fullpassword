@@ -10,6 +10,7 @@ class MonitorError extends Error {
 }
 
 const { createTelemetry } = require('./monitorTelemetry');
+const mesh = require('./monitorMesh');
 
 const API_VERSION = 1;
 const MAX_PENDING = 200;
@@ -36,7 +37,7 @@ const publicAgent = (row, extra = {}) => ({
   os: row.os, os_version: row.os_version, agent_version: row.agent_version, company_id: row.company_id, company_name: row.company_name || null,
   unit: row.unit, profile_id: row.profile_id, profile_name: row.profile_name || null, config_revision: row.config_revision, applied_revision: row.applied_revision,
   apply_state: row.apply_state, apply_error: row.apply_error, local_ips: row.local_ips || [], observed_ip: row.observed_ip, last_seen_at: row.last_seen_at,
-  duplicate_flag: row.duplicate_flag === true, remote_id: row.remote_id || null, created_at: row.created_at, approved_at: row.approved_at, key_fingerprint: row.key_fingerprint, ...extra
+  duplicate_flag: row.duplicate_flag === true, remote_id: row.remote_id || null, mesh_node_id: row.mesh_node_id || null, created_at: row.created_at, approved_at: row.approved_at, key_fingerprint: row.key_fingerprint, ...extra
 });
 const AGENT_SELECT = `SELECT a.*, c.name AS company_name, p.name AS profile_name FROM monitor_agents a
   LEFT JOIN monitor_companies c ON c.id = a.company_id LEFT JOIN monitor_profiles p ON p.id = a.profile_id`;
@@ -530,6 +531,58 @@ const createService = ({ queryable = db, now = () => Date.now() } = {}) => {
     return getAgent(id);
   };
 
+  // ---- MeshCentral (remote access shown inside the panel) ---------------------------------------------------------------------------
+  // The login-token key can impersonate any MeshCentral user, so it is kept encrypted and NEVER returned: only whether it is set and a short
+  // fingerprint, so the admin can tell which key is configured without seeing it.
+  const asMonitorError = async (fn) => {
+    try { return await fn(); } catch (error) { if (error instanceof mesh.MeshError) throw new MonitorError(error.message, error.code, error.statusCode); throw error; }
+  };
+  const MESH_COLUMNS = 'mesh_base_url, mesh_login_key_enc, mesh_domain, mesh_user_view, mesh_user_control, mesh_token_minutes, mesh_embed';
+  const meshRow = async () => (await q(`SELECT ${MESH_COLUMNS} FROM monitor_settings WHERE id = 1`)).rows[0] || {};
+  const publicMesh = (row) => {
+    let fingerprint = null;
+    if (row.mesh_login_key_enc) { try { fingerprint = mesh.keyFingerprint(decryptConfigSecret(row.mesh_login_key_enc)); } catch { fingerprint = null; } }
+    return { base_url: row.mesh_base_url || null, domain: row.mesh_domain || '', user_view: row.mesh_user_view || null, user_control: row.mesh_user_control || null,
+      token_minutes: row.mesh_token_minutes || 5, embed: row.mesh_embed === true, key_configured: Boolean(row.mesh_login_key_enc), key_fingerprint: fingerprint };
+  };
+  const getMeshSettings = async () => publicMesh(await meshRow());
+  // Partial update: only the fields that are present change. `login_key` replaces the key; `clear_key: true` removes it.
+  const setMeshSettings = (input = {}) => asMonitorError(async () => {
+    const current = await meshRow();
+    const next = {
+      mesh_base_url: input.base_url === undefined ? (current.mesh_base_url || null) : mesh.baseUrl(input.base_url),
+      mesh_domain: input.domain === undefined ? (current.mesh_domain || '') : mesh.meshDomain(input.domain),
+      mesh_user_view: input.user_view === undefined ? (current.mesh_user_view || null) : mesh.meshUser(input.user_view, 'Usuário de visualização'),
+      mesh_user_control: input.user_control === undefined ? (current.mesh_user_control || null) : mesh.meshUser(input.user_control, 'Usuário de controle'),
+      mesh_token_minutes: input.token_minutes === undefined ? (current.mesh_token_minutes || 5) : mesh.tokenMinutes(input.token_minutes),
+      mesh_embed: input.embed === undefined ? current.mesh_embed === true : input.embed === true
+    };
+    if (input.embed !== undefined && typeof input.embed !== 'boolean') throw new MonitorError('Informe verdadeiro ou falso para o modo embutido.', 'MONITOR_FIELD_INVALID');
+    let keyEnc = current.mesh_login_key_enc || null;
+    if (input.clear_key === true) keyEnc = null;
+    else if (input.login_key !== undefined && input.login_key !== null && String(input.login_key).trim() !== '') keyEnc = encryptConfigSecret(mesh.loginKey(input.login_key));
+    await q('INSERT INTO monitor_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING');
+    await q(`UPDATE monitor_settings SET mesh_base_url = $1, mesh_domain = $2, mesh_user_view = $3, mesh_user_control = $4, mesh_token_minutes = $5, mesh_embed = $6,
+      mesh_login_key_enc = $7, updated_at = CURRENT_TIMESTAMP WHERE id = 1`,
+    [next.mesh_base_url, next.mesh_domain, next.mesh_user_view, next.mesh_user_control, next.mesh_token_minutes, next.mesh_embed, keyEnc]);
+    return getMeshSettings();
+  });
+  // Tells whether the configured MeshCentral answers (its /health.ashx). Never returns the response body.
+  const testMesh = (options = {}) => asMonitorError(async () => {
+    const row = await meshRow();
+    if (!row.mesh_base_url) throw new MonitorError('Informe o endereço do MeshCentral antes de testar.', 'MONITOR_MESH_NOT_CONFIGURED', 409);
+    return mesh.testConnection(row.mesh_base_url, options);
+  });
+  // The device's ID in MeshCentral. Only the fact that it changed goes to the history.
+  const setMeshNode = (id, input, actorId) => asMonitorError(async () => {
+    const agent = await getAgentRow(id);
+    if (['rejected', 'pending'].includes(agent.state)) throw new MonitorError('Aprove o agente antes de vincular o acesso remoto.', 'MONITOR_AGENT_STATE', 409);
+    const value = mesh.nodeId(input?.mesh_node_id);
+    await q('UPDATE monitor_agents SET mesh_node_id = $2, updated_at = CURRENT_TIMESTAMP WHERE id = $1', [id, value]);
+    await event(id, 'mesh_node_changed', { companyId: agent.company_id, actorId, detail: { set: value !== null } });
+    return getAgent(id);
+  });
+
   // ---- telemetry (storage and validation live in monitorTelemetry.js) --------------------------------------------------------------
   const telemetry = createTelemetry({ q, now, error: (...args) => new MonitorError(...args) });
   const ingestTelemetry = (agent, input) => telemetry.ingest(agent, input);
@@ -558,7 +611,7 @@ const createService = ({ queryable = db, now = () => Date.now() } = {}) => {
   const purgeTelemetry = () => telemetry.purge();
 
   return {
-    ingestTelemetry, agentTelemetry, companyOverview, purgeTelemetry, setRemote, getRemoteSettings, setRemoteSettings,
+    ingestTelemetry, agentTelemetry, companyOverview, purgeTelemetry, setRemote, getRemoteSettings, setRemoteSettings, getMeshSettings, setMeshSettings, testMesh, setMeshNode,
     instance, instanceKey, signConfig, ensureBuiltinProfiles, listProfiles, createProfile, updateProfile, duplicateProfile, setProfileActive, profileAgents,
     listCompanies, createCompany, updateCompany, removeCompany, installInfo,
     createInvite, listInvites, revokeInvite, windowStatus, openWindow, closeWindow, enroll, authenticate, heartbeat,
