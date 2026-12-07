@@ -88,11 +88,11 @@ try {
   await page.getByRole('row', { name: /PC-1/ }).waitFor();
   assert.equal(await page.getByRole('tab', { name: /Aguardando aprovação/ }).textContent(), 'Aguardando aprovação (1)');
   await page.getByRole('tab', { name: /^Offline/ }).click();
-  await page.getByRole('row', { name: /PC-1/ }).waitFor({ state: 'detached' }); assert.equal(await page.getByRole('row', { name: /PC-2/ }).count(), 1);
-  await page.getByRole('tab', { name: /^Revogados/ }).click(); await page.getByRole('row', { name: /PC-4/ }).waitFor();
-  await page.getByRole('tab', { name: /^Todos/ }).click();
+  await page.getByRole('row', { name: /PC-1/ }).waitFor({ state: 'detached' }); await page.getByRole('row', { name: /PC-2/ }).waitFor();
+  await page.getByRole('tab', { name: /^Revogados/ }).click(); await page.getByRole('row', { name: /PC-4/ }).waitFor(); await page.getByRole('row', { name: /PC-2/ }).waitFor({ state: 'detached' });
+  await page.getByRole('tab', { name: /^Todos/ }).click(); await page.getByRole('row', { name: /PC-1/ }).waitFor();
   await page.getByLabel('Buscar equipamentos').fill('203.0.113.2'); await page.getByRole('row', { name: /PC-1/ }).waitFor({ state: 'detached' });
-  assert.equal(await page.getByRole('row', { name: /PC-2/ }).count(), 1, 'search by observed IP');
+  await page.getByRole('row', { name: /PC-2/ }).waitFor(); assert.equal(await page.getByRole('row', { name: /PC-1/ }).count(), 0, 'search by observed IP');
   await page.getByLabel('Buscar equipamentos').fill('');
   await page.getByRole('row', { name: /PC-1/ }).waitFor();
 
