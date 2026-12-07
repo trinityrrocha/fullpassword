@@ -307,3 +307,118 @@ func TestRetriesEnrolmentWithTheSameKeyAfterACrash(t *testing.T) {
 		t.Fatal("the retry must reuse the same key")
 	}
 }
+
+// The computer was removed from the panel while its identity stayed on disk (uninstall without -purge, then a reinstall with a new link):
+// the server answers 401 to the old identity. The agent must enrol again with the SAME key and the new link, not retry forever.
+func TestEnrolsAgainWhenTheServerForgotTheAgent(t *testing.T) {
+	f := newFake(t)
+	a, st := setup(t, f)
+	ctx := context.Background()
+	if _, err := a.Step(ctx); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := st.LoadIdentity()
+	if before.AgentID != f.agentID || f.enrolls != 1 {
+		t.Fatalf("first enrolment: %+v enrolls=%d", before, f.enrolls)
+	}
+	f.mu.Lock()
+	f.state, f.revision, f.settings = "approved", 1, map[string]any{"heartbeat_interval": json.Number("30")}
+	f.mu.Unlock()
+	if _, err := a.Step(ctx); err != nil { // approved, configuration applied
+		t.Fatal(err)
+	}
+	// the panel removes the agent: it gets a brand new identity when it comes back; the user installs again with a new link
+	f.mu.Lock()
+	f.agentID, f.state = "44444444-4444-4444-4444-444444444444", "pending"
+	f.mu.Unlock()
+	if err := st.SaveConfig(store.Config{ServerURL: f.srv.URL, Invite: "fpmi_NEWLINK"}); err != nil {
+		t.Fatal(err)
+	}
+	b := newAgent(t, st, f)
+	wait, err := b.Step(ctx)
+	if err != nil {
+		t.Fatalf("the agent should recover on its own: %v", err)
+	}
+	if wait > 5*time.Second {
+		t.Fatalf("after enrolling again the next cycle is soon, got %s", wait)
+	}
+	after, _ := st.LoadIdentity()
+	if after.AgentID != "44444444-4444-4444-4444-444444444444" || after.PublicKey != before.PublicKey {
+		t.Fatalf("same key, new identity expected: %+v", after)
+	}
+	if f.enrolls != 2 || f.lastInvite != "fpmi_NEWLINK" {
+		t.Fatalf("the new link must be used: enrolls=%d invite=%q", f.enrolls, f.lastInvite)
+	}
+	if cfg, _ := st.LoadConfig(); cfg.Invite != "" {
+		t.Fatal("the spent link is not kept")
+	}
+	state, _ := st.LoadState()
+	if state.Applied != nil || state.ServerState != "" {
+		t.Fatalf("a new identity starts clean, not with the old applied configuration: %+v", state)
+	}
+	if _, err := b.Step(ctx); err != nil {
+		t.Fatalf("the next heartbeat uses the new identity: %v", err)
+	}
+	if got, _ := st.LoadState(); got.ServerState != "pending" || got.LastHeartbeat == "" {
+		t.Fatalf("the server accepted the new identity: %+v", got)
+	}
+}
+
+// A wrong clock fails every signature too. It must be reported as a clock problem and must NOT spend a link by enrolling again.
+func TestReportsAWrongClockInsteadOfEnrollingAgain(t *testing.T) {
+	f := newFake(t)
+	a, st := setup(t, f)
+	ctx := context.Background()
+	if _, err := a.Step(ctx); err != nil {
+		t.Fatal(err)
+	}
+	f.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/monitor/agent/heartbeat" {
+			w.Header().Set("Date", time.Now().Add(-10*time.Minute).UTC().Format(http.TimeFormat)) // the server's clock is 10 min away from ours
+			writeJSON(w, 401, map[string]any{"code": "MONITOR_AGENT_UNAUTHORIZED", "error": "não autorizado"})
+			return
+		}
+		f.handle(w, r)
+	})
+	_ = st.SaveConfig(store.Config{ServerURL: f.srv.URL, Invite: "fpmi_NEWLINK"})
+	_, err := newAgent(t, st, f).Step(ctx)
+	if err == nil || !strings.Contains(err.Error(), "clock") {
+		t.Fatalf("expected a clock message, got %v", err)
+	}
+	if f.enrolls != 1 {
+		t.Fatalf("a clock problem must not enrol again: enrolls=%d", f.enrolls)
+	}
+	if cfg, _ := st.LoadConfig(); cfg.Invite != "fpmi_NEWLINK" {
+		t.Fatal("the link is still there")
+	}
+}
+
+// The server knows the agent (enrolling again returns the same identity) but still refuses the signature: nothing changes, one attempt per 10 minutes.
+func TestDoesNotHammerEnrolmentWhenTheServerKnowsTheAgent(t *testing.T) {
+	f := newFake(t)
+	a, st := setup(t, f)
+	ctx := context.Background()
+	if _, err := a.Step(ctx); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := st.LoadIdentity()
+	f.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/monitor/agent/heartbeat" {
+			writeJSON(w, 401, map[string]any{"code": "MONITOR_AGENT_UNAUTHORIZED", "error": "não autorizado"})
+			return
+		}
+		f.handle(w, r)
+	})
+	b := newAgent(t, st, f)
+	for i := 0; i < 4; i++ {
+		if _, err := b.Step(ctx); err == nil || !strings.Contains(err.Error(), "did not accept") {
+			t.Fatalf("expected the refusal to be reported, got %v", err)
+		}
+	}
+	if f.enrolls != 2 {
+		t.Fatalf("one enrolment attempt in 10 minutes, got %d total", f.enrolls)
+	}
+	if after, _ := st.LoadIdentity(); after.AgentID != before.AgentID {
+		t.Fatal("the identity must not change when the server still knows it")
+	}
+}

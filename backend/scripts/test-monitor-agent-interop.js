@@ -208,6 +208,32 @@ async function run() {
   const refused = await runAgent([], other);
   assert.notEqual(refused.code, 0); assert.match(refused.stderr, /not the installation/);
 
+  // 7. The case seen on a real computer: approved, then revoked AND removed in the panel, then installed again WITHOUT -purge with a new link.
+  //    The identity on disk is unknown to the server now (401). The agent must tell that from a clock problem and enrol again with the SAME
+  //    key and the new link, arriving linked to the company of that link, instead of failing forever.
+  const reDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fpreinstall-'));
+  const linkA = await call('POST', '/api/monitor/invites', { user: 'admin', body: { company_id: id(10), unit: 'Primeira', ttl_minutes: 30 } });
+  assert.equal((await runAgent(['-invite', linkA.body.token], reDir)).code, 0);
+  const firstRow = (await agents()).find((x) => x.unit === 'Primeira');
+  assert.ok(firstRow, 'enrolled through the first link');
+  assert.equal((await call('POST', `/api/monitor/agents/${firstRow.id}/approve`, { user: 'admin', body: { profile_id: padrao.id } })).status, 200);
+  assert.equal((await runAgent([], reDir)).code, 0);
+  assert.equal((await call('POST', `/api/monitor/agents/${firstRow.id}/revoke`, { user: 'admin' })).status, 200);
+  assert.equal((await call('DELETE', `/api/monitor/agents/${firstRow.id}`, { user: 'admin' })).status, 200);
+  assert.equal((await agents()).some((x) => x.id === firstRow.id), false, 'removed from the panel');
+  const linkB = await call('POST', '/api/monitor/invites', { user: 'admin', body: { company_id: id(10), unit: 'Reinstalada', ttl_minutes: 30 } });
+  const again = await runAgent(['-invite', linkB.body.token], reDir); // what `install -invite` does: save the new link, then the service runs
+  assert.equal(again.code, 0, again.stderr);
+  assert.match(again.stderr, /enrolled again with the same key/);
+  assert.ok(!again.stderr.includes(linkB.body.token), 'the link never reaches the log');
+  const secondRow = (await agents()).find((x) => x.unit === 'Reinstalada');
+  assert.ok(secondRow, 'the computer came back through the new link');
+  assert.notEqual(secondRow.id, firstRow.id); assert.equal(secondRow.key_fingerprint, firstRow.key_fingerprint, 'the same key');
+  assert.equal(secondRow.state, 'pending'); assert.equal(secondRow.company_id, id(10), 'linked to the company of the new link');
+  assert.equal((await runAgent([], reDir)).code, 0, 'the next cycle talks to the server with the new identity');
+  assert.ok((await call('GET', `/api/monitor/agents/${secondRow.id}`, { user: 'admin' })).body.last_seen_at, 'the server heard it');
+  assert.equal((await pg.query("SELECT uses FROM monitor_enrollment_invites WHERE id = $1", [(await pg.query('SELECT id FROM monitor_enrollment_invites WHERE used_by_agent = $1', [secondRow.id])).rows[0].id])).rows[0].uses, 1, 'the new link was used exactly once');
+
   server.close();
   console.log('test-monitor-agent-interop: ok');
 }
