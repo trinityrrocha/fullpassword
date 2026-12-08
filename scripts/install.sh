@@ -189,6 +189,45 @@ collect_install_settings() {
     fi
 }
 
+# MeshCentral (acesso remoto) como contêiner desta mesma VM: opcional. FULLPASSWORD_MESHCENTRAL=1|0 evita a pergunta (instalação sem teclado).
+collect_meshcentral_choice() {
+    MESH_ENABLED=0
+    MESH_HOST=''
+    local answer
+    case "${FULLPASSWORD_MESHCENTRAL:-ask}" in
+        0) return 0 ;;
+        1) answer=s ;;
+        *) printf '\nO MeshCentral permite acesso remoto aos computadores monitorados, dentro do painel, em um contêiner desta mesma VM.\n'
+           read -r -p 'Instalar também o MeshCentral? (s/N) ' answer ;;
+    esac
+    [[ "$answer" =~ ^[Ss]$ ]] || return 0
+    local suggestion="acesso.${DOMAIN#*.}"
+    if [ -n "${FULLPASSWORD_MESHCENTRAL_HOST:-}" ]; then
+        MESH_HOST="$FULLPASSWORD_MESHCENTRAL_HOST"
+    else
+        read -r -p "Hostname do MeshCentral, no mesmo domínio [$suggestion]: " MESH_HOST
+    fi
+    [ -n "$MESH_HOST" ] || MESH_HOST="$suggestion"
+    MESH_HOST=$(printf '%s' "$MESH_HOST" | tr '[:upper:]' '[:lower:]')
+    [[ "$MESH_HOST" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] \
+        || fail 'Hostname do MeshCentral inválido; informe apenas o nome, sem URL ou porta.'
+    [ "$MESH_HOST" != "$DOMAIN" ] && { [[ "$MESH_HOST" == *".${DOMAIN#*.}" ]] || [[ "$MESH_HOST" == *".$DOMAIN" ]]; } \
+        || fail "O MeshCentral precisa de um hostname próprio no mesmo domínio (ex.: $suggestion)."
+    MESH_ENABLED=1
+    if [ "$INSTALL_MODE" = public_ip ]; then
+        printf 'Crie o registro DNS de %s apontando para o IP deste servidor antes de continuar (o certificado será ampliado para ele).\n' "$MESH_HOST"
+    else
+        printf 'O hostname %s será roteado pelo mesmo túnel Cloudflare.\n' "$MESH_HOST"
+    fi
+}
+
+enable_meshcentral() {
+    [ "${MESH_ENABLED:-0}" = 1 ] || return 0
+    INSTALL_STAGE=meshcentral
+    bash "$APP_DIR/scripts/setup-meshcentral.sh" --project-dir "$APP_DIR" --host "$MESH_HOST" --yes \
+        || echo "AVISO: o MeshCentral não foi ativado (o FullPassword está instalado e funcionando). Rode depois: sudo bash $APP_DIR/scripts/setup-meshcentral.sh --host $MESH_HOST"
+}
+
 install_base_dependencies() {
     run_apt update
     run_apt upgrade -y
@@ -710,6 +749,7 @@ main() {
     detect_os
     select_install_mode
     collect_install_settings
+    collect_meshcentral_choice
     install_base_dependencies
     INSTALL_STAGE=secrets
     generate_secrets
@@ -746,6 +786,7 @@ main() {
     INSTALL_STAGE=auto_update
     trap - ERR
     enable_auto_update
+    enable_meshcentral
     trap 'fail "Comando da instalação falhou; instalação incompleta."' ERR
     INSTALL_STAGE=summary
     show_install_summary
