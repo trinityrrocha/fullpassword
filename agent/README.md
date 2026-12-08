@@ -25,7 +25,7 @@ Telemetria (ping, DNS, HTTPS, CPU, memória, disco), fila offline e atualizaçã
 | Convite | Fica em disco só até o primeiro registro e nunca aparece no log. |
 | Logs | `logs\agent.log` (2 MB × 3 arquivos). Sem chaves, convites, assinaturas ou nonces. |
 
-Limitações conhecidas: o executável ainda **não é assinado digitalmente** (virá com o instalador MSI); o agente confia na cadeia de certificados do Windows para o HTTPS (não há *certificate pinning*); um agente removido do painel recebe `401` e continua tentando com espera crescente até alguém reinstalar com novo convite.
+Limitações conhecidas: o executável é distribuído em um **MSI** assinado com o certificado de homologação (autoassinado; veja [`docs/agente-windows-assinatura.md`](../docs/agente-windows-assinatura.md)), e o Windows só confia nele onde o certificado foi instalado; o agente confia na cadeia de certificados do Windows para o HTTPS (não há *certificate pinning*); um agente removido do painel recebe `401` e continua tentando com espera crescente até alguém reinstalar com novo convite.
 
 ## Uso
 

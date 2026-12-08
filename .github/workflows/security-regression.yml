@@ -63,7 +63,9 @@ jobs:
           .\fpagent.exe uninstall
           if (Get-Service FullPasswordAgent -ErrorAction SilentlyContinue) { throw 'service still registered' }
           if (-not (Test-Path (Join-Path $state 'config.json')) -or -not (Test-Path (Join-Path $state 'logs\agent.log'))) { throw 'uninstall without -purge removed the state folder' }
-          .\fpagent.exe install -server https://127.0.0.1:9
+          # The MSI upgrade does not know the server: install without -server must reuse the saved configuration.
+          .\fpagent.exe install
+          if ($LASTEXITCODE -ne 0) { throw 'install without -server failed although the configuration was kept' }
           if (-not (Test-Path (Join-Path $state 'config.json'))) { throw 'the state folder is gone after a reinstall' }
           .\fpagent.exe stop
           Start-Sleep -Seconds 5

@@ -76,6 +76,16 @@ func copyFile(src, dst string) error {
 	return os.WriteFile(dst, data, 0o755)
 }
 
+// hasSavedServer tells whether an earlier installation left a configuration with a server address in the state folder.
+func hasSavedServer(stateDir string) bool {
+	st, err := openStore(stateDir)
+	if err != nil {
+		return false
+	}
+	cfg, err := st.LoadConfig()
+	return err == nil && cfg.ServerURL != ""
+}
+
 func cmdInstall(args []string, stdout io.Writer) error {
 	fset := flag.NewFlagSet("install", flag.ContinueOnError)
 	var c commonFlags
@@ -84,9 +94,11 @@ func cmdInstall(args []string, stdout io.Writer) error {
 		return err
 	}
 	if c.server == "" {
-		return errors.New("informe -server com o endereço do servidor")
-	}
-	if _, err := store.ValidServerURL(c.server, c.allowHTTPLoopback); err != nil {
+		// Upgrade by the MSI: the service was removed without -purge, so the saved configuration still names the server.
+		if !hasSavedServer(c.stateDir) {
+			return errors.New("informe -server com o endereço do servidor (não há configuração anterior neste computador)")
+		}
+	} else if _, err := store.ValidServerURL(c.server, c.allowHTTPLoopback); err != nil {
 		return err
 	}
 	self, err := os.Executable()
