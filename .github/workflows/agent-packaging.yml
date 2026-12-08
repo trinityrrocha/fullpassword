@@ -57,7 +57,10 @@ jobs:
           $code = Run-Msi @('/i', "`"$env:WORK\agent-0.0.1.msi`"", 'SERVER=https://127.0.0.1:9', 'INVITE=fpmi_SYNTHETIC_TEST_ONLY') "$env:WORK\install.log"
           if ($code -ne 0) { Get-Content "$env:WORK\install.log" -Tail 60 | Write-Host; throw "install failed (exit $code)" }
           if ((& $svc).Status -ne 'Running') { throw 'the service is not running after the MSI install' }
-          if (Select-String -Path "$env:WORK\install.log" -Pattern 'fpmi_SYNTHETIC_TEST_ONLY' -Quiet) { throw 'the invite leaked into the installer log' }
+          # The invite is single use, but it must still never be written to a log (support logs get shared). Report WHERE it shows up.
+          $leaks = @(Select-String -Path "$env:WORK\install.log" -Pattern 'fpmi_SYNTHETIC_TEST_ONLY')
+          $leaked = $leaks.Count -gt 0
+          if ($leaked) { Write-Host "::warning::the invite appears $($leaks.Count) time(s) in the installer log"; $leaks | Select-Object -First 12 | ForEach-Object { Write-Host ('LEAK line {0}: {1}' -f $_.LineNumber, $_.Line.Trim()) } }
           if (-not (Test-Path (Join-Path $state 'config.json'))) { throw 'no configuration was saved' }
 
           # 3. Upgrade by a newer MSI WITHOUT parameters: the saved server and identity are reused.
@@ -80,6 +83,7 @@ jobs:
           if ($code -ne 0) { throw "purge failed (exit $code)" }
           if (& $svc) { throw 'the service is still registered after PURGE' }
           if (Test-Path $state) { throw 'PURGE=1 left the state folder behind' }
+          if ($leaked) { throw 'the invite leaked into the installer log (see the LEAK lines above)' }
           Write-Host 'MSI lifecycle OK'
       - name: Signing pipeline with a throwaway certificate (sign, verify, tamper, wrong certificate, extraction)
         shell: pwsh
