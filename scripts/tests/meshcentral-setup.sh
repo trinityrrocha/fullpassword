@@ -25,6 +25,7 @@ assert_has 'AVISO: o MeshCentral não foi ativado' scripts/install.sh
 # ---- setup-meshcentral.sh: funções puras e arquivos gerados ----
 unset -f fail
 source scripts/setup-meshcentral.sh
+chown() { :; }   # o teste roda sem root
 PROJECT="$T/app"; mkdir -p "$PROJECT/docker"
 printf 'APP_ORIGIN=https://cofre.empresa.com.br\nDB_PASSWORD=NAO_MUDAR\nCOMPOSE_FILE=docker-compose.yml:docker-compose.webupdate-mounts.yml\n' > "$PROJECT/.env"
 chmod 600 "$PROJECT/.env"
@@ -42,7 +43,6 @@ rm "$PROJECT/.env"; printf 'APP_ORIGIN=https://cofre.empresa.com.br\n' > "$PROJE
 
 # A configuração é gerada uma única vez: repetir não troca a chave de token.
 HERE="$REPO"; DOMAIN=cofre.empresa.com.br; MESH_HOST=acesso.empresa.com.br
-chown() { :; }
 configure_meshcentral_files > /dev/null
 FIRST=$(jq -r .settings.loginCookieEncryptionKey "$PROJECT/docker/meshcentral.runtime.json")
 [[ "$FIRST" =~ ^[0-9a-f]{160}$ ]] || { echo 'chave de token inválida'; exit 1; }
