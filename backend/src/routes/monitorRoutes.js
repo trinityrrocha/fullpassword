@@ -9,8 +9,7 @@ const uuidParam = (req, res, next) => require('../middleware/uuidParam').require
 
 // Administration of the Monitor Agent: Super Admin only. Order matters: authenticate, then refuse everything while the module is off.
 // `guards` can be replaced by tests; production always uses the real session, Super Admin and module checks.
-const { guard, guardFixed } = require('../services/reauthService');
-const createAdminRouter = ({ guards = [verifyToken, requireModuleEnabled('monitor'), requireSuperAdmin], reauth = guardFixed, reauthFor = guard } = {}) => {
+const createAdminRouter = ({ guards = [verifyToken, requireModuleEnabled('monitor'), requireSuperAdmin] } = {}) => {
   const router = express.Router();
   router.use(...guards);
   router.use(generalWriteLimiter);
@@ -21,13 +20,6 @@ const createAdminRouter = ({ guards = [verifyToken, requireModuleEnabled('monito
   router.get('/agents/:id', uuidParam, controller.getAgent);
   router.get('/agents/:id/telemetry', uuidParam, controller.agentTelemetry);
   router.put('/agents/:id/remote', uuidParam, controller.setRemote);
-  router.put('/agents/:id/mesh-node', uuidParam, controller.setMeshNode);
-  // Opening a remote screen on a customer's machine asks for the password EVERY time (the grant is single use and bound to this device).
-  router.post('/agents/:id/mesh-session', uuidParam, reauthFor('monitor_mesh_session'), controller.openMeshSession);
-  // The MeshCentral settings hold a key that can impersonate its users: changing them asks the Super Admin to confirm their identity.
-  router.get('/mesh-settings', controller.getMeshSettings);
-  router.put('/mesh-settings', reauth('monitor_mesh_settings'), controller.setMeshSettings);
-  router.post('/mesh-settings/test', controller.testMesh);
   router.get('/remote-settings', controller.getRemoteSettings);
   router.put('/remote-settings', controller.setRemoteSettings);
   router.post('/agents/:id/approve', uuidParam, controller.approve);

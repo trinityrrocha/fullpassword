@@ -14,7 +14,7 @@ export const TONES = Object.freeze({
 });
 const EVENT_LABELS = Object.freeze({
   enrolled: 'Inscrito', approved: 'Aprovado', rejected: 'Rejeitado', suspended: 'Suspenso', resumed: 'Reativado', revoked: 'Revogado', renamed: 'Renomeado',
-  linked: 'Vínculo alterado', remote_changed: 'Acesso remoto alterado', mesh_node_changed: 'Dispositivo do MeshCentral alterado', profile_changed: 'Perfil alterado', config_changed: 'Configuração alterada', duplicate_detected: 'Identidade duplicada detectada'
+  linked: 'Vínculo alterado', remote_changed: 'Acesso remoto alterado', profile_changed: 'Perfil alterado', config_changed: 'Configuração alterada', duplicate_detected: 'Identidade duplicada detectada'
 });
 export const eventLabel = (kind) => EVENT_LABELS[kind] || kind;
 export const INVITE_STATUS = Object.freeze({ active: 'Ativo', used: 'Usado', expired: 'Expirado', revoked: 'Revogado' });
@@ -85,26 +85,3 @@ export const validRemoteTemplate = (value) => {
   if (v.length > 300 || unsafe || v.split('{id}').length !== 2 || /[{}]/.test(v.replace('{id}', ''))) return false;
   try { const url = new URL(v.replace('{id}', 'ID')); return url.protocol === 'https:' && !url.username && !url.password && !url.hash && url.hostname.includes('.'); } catch { return false; }
 };
-
-// ---- MeshCentral ------------------------------------------------------------------------------------------------------------------
-// Same rules as the server (which decides): the ID MeshCentral issues for a device, and an https origin with a host name.
-export const isMeshNodeId = (value) => /^node\/\/[A-Za-z0-9@$]{64}$/.test(String(value || ''));
-export const isMeshBaseUrl = (value) => {
-  const v = String(value || '').trim();
-  if (!v) return true;
-  if (v.length > 200 || [...v].some((ch) => ch.charCodeAt(0) <= 32 || ch.charCodeAt(0) === 127 || '"\'<>\\`'.includes(ch))) return false;
-  try {
-    const url = new URL(v);
-    return url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash && (url.pathname === '/' || url.pathname === '') && url.hostname.includes('.') && !/^[\d.]+$/.test(url.hostname) && !url.hostname.startsWith('[');
-  } catch { return false; }
-};
-export const isMeshInstallUrl = (value) => {
-  const v = String(value || '').trim();
-  if (!v) return true;
-  if (v.length > 300 || [...v].some((ch) => ch.charCodeAt(0) <= 32 || ch.charCodeAt(0) === 127 || '"\'<>\\`'.includes(ch))) return false;
-  try {
-    const url = new URL(v);
-    return url.protocol === 'https:' && !url.username && !url.password && !url.hash && url.hostname.includes('.') && !/^[\d.]+$/.test(url.hostname) && !url.hostname.startsWith('[');
-  } catch { return false; }
-};
-export const isMeshKey = (value) => /^[0-9a-fA-F]{160}$/.test(String(value || '').trim());
