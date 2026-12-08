@@ -38,8 +38,3 @@ export const getMonitorCompanyOverview = async (id) => (await api.get(`/monitor/
 export const setMonitorAgentRemote = async (id, remoteId) => (await api.put(`/monitor/agents/${enc(id)}/remote`, { remote_id: remoteId })).data;
 export const getMonitorRemoteSettings = async () => (await api.get('/monitor/remote-settings')).data;
 export const saveMonitorRemoteSettings = async (urlTemplate) => (await api.put('/monitor/remote-settings', { url_template: urlTemplate })).data;
-export const getMonitorMeshSettings = async () => (await api.get('/monitor/mesh-settings')).data;
-export const saveMonitorMeshSettings = async (payload) => (await api.put('/monitor/mesh-settings', payload)).data;
-export const testMonitorMesh = async () => (await api.post('/monitor/mesh-settings/test', {})).data;
-export const setMonitorAgentMeshNode = async (id, meshNodeId) => (await api.put(`/monitor/agents/${enc(id)}/mesh-node`, { mesh_node_id: meshNodeId })).data;
-export const openMonitorMeshSession = async (id, view, control) => (await api.post(`/monitor/agents/${enc(id)}/mesh-session`, { view, control })).data;

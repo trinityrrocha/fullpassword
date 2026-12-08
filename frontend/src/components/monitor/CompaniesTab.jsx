@@ -6,7 +6,6 @@ import CompanyOverview from './CompanyOverview';
 import AgentDetail from './AgentDetail';
 import ApproveDialog from './ApproveDialog';
 import RemoteSettings from './RemoteSettings';
-import MeshSettings from './MeshSettings';
 import { removeMonitorCompany } from '../../services/monitorService';
 import { describeError } from '../../utils/spfbl';
 import { dangerButton, primaryButton, secondaryButton } from './ui';
@@ -32,7 +31,6 @@ export default function CompaniesTab({ companies, profiles, onChanged }) {
       </div>
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
       <RemoteSettings />
-      <MeshSettings />
       <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-slate-700">
         <table className="w-full text-left text-sm">
           <caption className="sr-only">Empresas monitoradas</caption>
@@ -42,9 +40,7 @@ export default function CompaniesTab({ companies, profiles, onChanged }) {
           <tbody className="divide-y divide-slate-200 dark:divide-slate-700">
             {companies.map((c) => (
               <tr key={c.id}>
-                <td className="p-2 font-medium">{c.name}
-                  {c.remote_install_url && <a href={c.remote_install_url} target="_blank" rel="noopener noreferrer" className="ml-2 text-xs font-normal text-blue-700 underline dark:text-blue-300" aria-label={`Instalar o acesso remoto em ${c.name}`}>Instalar acesso remoto</a>}
-                </td>
+                <td className="p-2 font-medium">{c.name}</td>
                 <td className="p-2">{c.responsible || '—'}</td>
                 <td className="p-2">{c.agents}</td>
                 <td className="p-2">{c.active_links}</td>

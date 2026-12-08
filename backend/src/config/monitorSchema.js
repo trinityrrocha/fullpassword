@@ -1,4 +1,4 @@
-// Monitor Agent (migrations 49 to 53): enrolment invites, profiles, agents, their history and the anti-replay nonces.
+// Monitor Agent (migrations 49 to 52): enrolment invites, profiles, agents, their history and the anti-replay nonces.
 // One statement per query, like the other ensure* helpers.
 const MONITOR_STATEMENTS = [
   `CREATE TABLE IF NOT EXISTS monitor_settings (
@@ -124,17 +124,7 @@ const MONITOR_STATEMENTS = [
   `CREATE INDEX IF NOT EXISTS idx_monitor_samples_collected ON monitor_samples(collected_at)`,
   // Remote access link (migration 52): only an ID and a URL template; nothing here runs remote control.
   `ALTER TABLE monitor_agents ADD COLUMN IF NOT EXISTS remote_id VARCHAR(64)`,
-  `ALTER TABLE monitor_settings ADD COLUMN IF NOT EXISTS remote_url_template VARCHAR(300)`,
-  // MeshCentral integration (migration 53): the token key is a secret and stays encrypted.
-  `ALTER TABLE monitor_settings ADD COLUMN IF NOT EXISTS mesh_base_url VARCHAR(200)`,
-  `ALTER TABLE monitor_settings ADD COLUMN IF NOT EXISTS mesh_login_key_enc TEXT`,
-  `ALTER TABLE monitor_settings ADD COLUMN IF NOT EXISTS mesh_domain VARCHAR(32) NOT NULL DEFAULT ''`,
-  `ALTER TABLE monitor_settings ADD COLUMN IF NOT EXISTS mesh_user_view VARCHAR(64)`,
-  `ALTER TABLE monitor_settings ADD COLUMN IF NOT EXISTS mesh_user_control VARCHAR(64)`,
-  `ALTER TABLE monitor_settings ADD COLUMN IF NOT EXISTS mesh_token_minutes SMALLINT NOT NULL DEFAULT 5 CHECK (mesh_token_minutes BETWEEN 1 AND 30)`,
-  `ALTER TABLE monitor_settings ADD COLUMN IF NOT EXISTS mesh_embed BOOLEAN NOT NULL DEFAULT FALSE`,
-  `ALTER TABLE monitor_agents ADD COLUMN IF NOT EXISTS mesh_node_id VARCHAR(80)`,
-  `ALTER TABLE monitor_companies ADD COLUMN IF NOT EXISTS remote_install_url VARCHAR(300)`
+  `ALTER TABLE monitor_settings ADD COLUMN IF NOT EXISTS remote_url_template VARCHAR(300)`
 ];
 
 const ensureMonitorSchema = async (queryable) => {

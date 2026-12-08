@@ -10,7 +10,6 @@ class MonitorError extends Error {
 }
 
 const { createTelemetry } = require('./monitorTelemetry');
-const mesh = require('./monitorMesh');
 
 const API_VERSION = 1;
 const MAX_PENDING = 200;
@@ -37,7 +36,7 @@ const publicAgent = (row, extra = {}) => ({
   os: row.os, os_version: row.os_version, agent_version: row.agent_version, company_id: row.company_id, company_name: row.company_name || null,
   unit: row.unit, profile_id: row.profile_id, profile_name: row.profile_name || null, config_revision: row.config_revision, applied_revision: row.applied_revision,
   apply_state: row.apply_state, apply_error: row.apply_error, local_ips: row.local_ips || [], observed_ip: row.observed_ip, last_seen_at: row.last_seen_at,
-  duplicate_flag: row.duplicate_flag === true, remote_id: row.remote_id || null, mesh_node_id: row.mesh_node_id || null, created_at: row.created_at, approved_at: row.approved_at, key_fingerprint: row.key_fingerprint, ...extra
+  duplicate_flag: row.duplicate_flag === true, remote_id: row.remote_id || null, created_at: row.created_at, approved_at: row.approved_at, key_fingerprint: row.key_fingerprint, ...extra
 });
 const AGENT_SELECT = `SELECT a.*, c.name AS company_name, p.name AS profile_name FROM monitor_agents a
   LEFT JOIN monitor_companies c ON c.id = a.company_id LEFT JOIN monitor_profiles p ON p.id = a.profile_id`;
@@ -132,28 +131,26 @@ const createService = ({ queryable = db, now = () => Date.now() } = {}) => {
     if (!row) throw new MonitorError('Empresa não encontrada.', 'MONITOR_COMPANY_NOT_FOUND', 404);
     return row;
   };
-  const companyInput = (input) => { try { return companyInputRaw(input); } catch (error) { if (error instanceof mesh.MeshError) throw new MonitorError(error.message, error.code, error.statusCode); throw error; } };
-  const companyInputRaw = (input) => ({
+  const companyInput = (input) => ({
     name: text(input?.name, 120, { required: true, label: 'Nome da empresa' }),
-    responsible: text(input?.responsible, 120, { label: 'Responsável' }),
-    remote_install_url: input?.remote_install_url === undefined ? undefined : mesh.installUrl(input.remote_install_url) // undefined keeps what is saved
+    responsible: text(input?.responsible, 120, { label: 'Responsável' })
   });
   const companyNameTaken = async (name, exceptId = null) => (await q('SELECT 1 FROM monitor_companies WHERE lower(name) = lower($1) AND ($2::uuid IS NULL OR id <> $2)', [name, exceptId])).rows.length > 0;
-  const publicCompany = (c) => ({ id: c.id, name: c.name, responsible: c.responsible, remote_install_url: c.remote_install_url || null, agents: c.agents ?? 0, active_links: c.active_links ?? 0, created_at: c.created_at });
+  const publicCompany = (c) => ({ id: c.id, name: c.name, responsible: c.responsible, agents: c.agents ?? 0, active_links: c.active_links ?? 0, created_at: c.created_at });
   const listCompanies = async () => (await q(`SELECT c.*, (SELECT COUNT(*) FROM monitor_agents a WHERE a.company_id = c.id)::int AS agents,
       (SELECT COUNT(*) FROM monitor_enrollment_invites i WHERE i.company_id = c.id AND i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > $1)::int AS active_links
       FROM monitor_companies c ORDER BY lower(c.name)`, [nowDate()])).rows.map(publicCompany);
   const createCompany = async (input) => {
     const data = companyInput(input);
     if (await companyNameTaken(data.name)) throw new MonitorError('Já existe uma empresa com esse nome.', 'MONITOR_COMPANY_EXISTS', 409);
-    const row = (await q('INSERT INTO monitor_companies (name, responsible, remote_install_url) VALUES ($1, $2, $3) RETURNING *', [data.name, data.responsible, data.remote_install_url ?? null])).rows[0];
+    const row = (await q('INSERT INTO monitor_companies (name, responsible) VALUES ($1, $2) RETURNING *', [data.name, data.responsible])).rows[0];
     return publicCompany(row);
   };
   const updateCompany = async (id, input) => {
     await companyRow(id);
     const data = companyInput(input);
     if (await companyNameTaken(data.name, id)) throw new MonitorError('Já existe uma empresa com esse nome.', 'MONITOR_COMPANY_EXISTS', 409);
-    const row = (await q('UPDATE monitor_companies SET name = $2, responsible = $3, remote_install_url = CASE WHEN $4::boolean THEN $5 ELSE remote_install_url END, updated_at = CURRENT_TIMESTAMP WHERE id = $1 RETURNING *', [id, data.name, data.responsible, data.remote_install_url !== undefined, data.remote_install_url ?? null])).rows[0];
+    const row = (await q('UPDATE monitor_companies SET name = $2, responsible = $3, updated_at = CURRENT_TIMESTAMP WHERE id = $1 RETURNING *', [id, data.name, data.responsible])).rows[0];
     return publicCompany(row);
   };
   const removeCompany = async (id) => {
@@ -533,77 +530,6 @@ const createService = ({ queryable = db, now = () => Date.now() } = {}) => {
     return getAgent(id);
   };
 
-  // ---- MeshCentral (remote access shown inside the panel) ---------------------------------------------------------------------------
-  // The login-token key can impersonate any MeshCentral user, so it is kept encrypted and NEVER returned: only whether it is set and a short
-  // fingerprint, so the admin can tell which key is configured without seeing it.
-  const asMonitorError = async (fn) => {
-    try { return await fn(); } catch (error) { if (error instanceof mesh.MeshError) throw new MonitorError(error.message, error.code, error.statusCode); throw error; }
-  };
-  const MESH_COLUMNS = 'mesh_base_url, mesh_login_key_enc, mesh_domain, mesh_user_view, mesh_user_control, mesh_token_minutes, mesh_embed';
-  const meshRow = async () => (await q(`SELECT ${MESH_COLUMNS} FROM monitor_settings WHERE id = 1`)).rows[0] || {};
-  const publicMesh = (row) => {
-    let fingerprint = null;
-    if (row.mesh_login_key_enc) { try { fingerprint = mesh.keyFingerprint(decryptConfigSecret(row.mesh_login_key_enc)); } catch { fingerprint = null; } }
-    return { base_url: row.mesh_base_url || null, domain: row.mesh_domain || '', user_view: row.mesh_user_view || null, user_control: row.mesh_user_control || null,
-      token_minutes: row.mesh_token_minutes || 5, embed: row.mesh_embed === true, key_configured: Boolean(row.mesh_login_key_enc), key_fingerprint: fingerprint };
-  };
-  const getMeshSettings = async () => publicMesh(await meshRow());
-  // Partial update: only the fields that are present change. `login_key` replaces the key; `clear_key: true` removes it.
-  const setMeshSettings = (input = {}) => asMonitorError(async () => {
-    const current = await meshRow();
-    const next = {
-      mesh_base_url: input.base_url === undefined ? (current.mesh_base_url || null) : mesh.baseUrl(input.base_url),
-      mesh_domain: input.domain === undefined ? (current.mesh_domain || '') : mesh.meshDomain(input.domain),
-      mesh_user_view: input.user_view === undefined ? (current.mesh_user_view || null) : mesh.meshUser(input.user_view, 'Usuário de visualização'),
-      mesh_user_control: input.user_control === undefined ? (current.mesh_user_control || null) : mesh.meshUser(input.user_control, 'Usuário de controle'),
-      mesh_token_minutes: input.token_minutes === undefined ? (current.mesh_token_minutes || 5) : mesh.tokenMinutes(input.token_minutes),
-      mesh_embed: input.embed === undefined ? current.mesh_embed === true : input.embed === true
-    };
-    if (input.embed !== undefined && typeof input.embed !== 'boolean') throw new MonitorError('Informe verdadeiro ou falso para o modo embutido.', 'MONITOR_FIELD_INVALID');
-    let keyEnc = current.mesh_login_key_enc || null;
-    if (input.clear_key === true) keyEnc = null;
-    else if (input.login_key !== undefined && input.login_key !== null && String(input.login_key).trim() !== '') keyEnc = encryptConfigSecret(mesh.loginKey(input.login_key));
-    await q('INSERT INTO monitor_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING');
-    await q(`UPDATE monitor_settings SET mesh_base_url = $1, mesh_domain = $2, mesh_user_view = $3, mesh_user_control = $4, mesh_token_minutes = $5, mesh_embed = $6,
-      mesh_login_key_enc = $7, updated_at = CURRENT_TIMESTAMP WHERE id = 1`,
-    [next.mesh_base_url, next.mesh_domain, next.mesh_user_view, next.mesh_user_control, next.mesh_token_minutes, next.mesh_embed, keyEnc]);
-    return getMeshSettings();
-  });
-  // Tells whether the configured MeshCentral answers (its /health.ashx). Never returns the response body.
-  const testMesh = (options = {}) => asMonitorError(async () => {
-    const row = await meshRow();
-    if (!row.mesh_base_url) throw new MonitorError('Informe o endereço do MeshCentral antes de testar.', 'MONITOR_MESH_NOT_CONFIGURED', 409);
-    return mesh.testConnection(row.mesh_base_url, options);
-  });
-  // The device's ID in MeshCentral. Only the fact that it changed goes to the history.
-  const setMeshNode = (id, input, actorId) => asMonitorError(async () => {
-    const agent = await getAgentRow(id);
-    if (['rejected', 'pending'].includes(agent.state)) throw new MonitorError('Aprove o agente antes de vincular o acesso remoto.', 'MONITOR_AGENT_STATE', 409);
-    const value = mesh.nodeId(input?.mesh_node_id);
-    await q('UPDATE monitor_agents SET mesh_node_id = $2, updated_at = CURRENT_TIMESTAMP WHERE id = $1', [id, value]);
-    await event(id, 'mesh_node_changed', { companyId: agent.company_id, actorId, detail: { set: value !== null } });
-    return getAgent(id);
-  });
-
-  // Opens a remote screen: a single-use login token for ONE MeshCentral user, bound to the device. Looking only needs the view-only user;
-  // anything that changes the machine (control, terminal, files) uses the control user. The URL is returned once and never stored.
-  const createMeshSession = (id, input = {}, actorId = null) => asMonitorError(async () => {
-    const agent = await getAgentRow(id);
-    if (agent.state !== 'approved') throw new MonitorError('O equipamento precisa estar aprovado (e não suspenso) para abrir uma sessão remota.', 'MONITOR_AGENT_STATE', 409);
-    const view = input?.view;
-    if (!mesh.VIEWS[view]) throw new MonitorError('Tipo de sessão inválido: use desktop, terminal ou files.', 'MONITOR_MESH_VIEW_INVALID');
-    const control = input?.control === true;
-    if (view !== 'desktop' && !control) throw new MonitorError('Terminal e arquivos exigem o acesso com controle.', 'MONITOR_MESH_VIEW_INVALID');
-    const row = await meshRow();
-    const user = control ? row.mesh_user_control : row.mesh_user_view;
-    if (!row.mesh_base_url || !row.mesh_login_key_enc || !user) throw new MonitorError(`Configure o MeshCentral (endereço, chave e o usuário ${control ? 'com controle' : 'de visualização'}) antes de abrir uma sessão.`, 'MONITOR_MESH_NOT_CONFIGURED', 409);
-    if (!agent.mesh_node_id) throw new MonitorError('Informe o ID do dispositivo no MeshCentral antes de abrir uma sessão.', 'MONITOR_MESH_NODE_MISSING', 409);
-    const minutes = row.mesh_token_minutes || 5;
-    const token = mesh.loginToken({ keyHex: decryptConfigSecret(row.mesh_login_key_enc), user: mesh.userId(row.mesh_domain || '', user), minutes, now: now() });
-    await event(id, 'mesh_session_opened', { companyId: agent.company_id, actorId, detail: { view, control } });
-    return { url: mesh.sessionUrl({ base: row.mesh_base_url, token, node: agent.mesh_node_id, view }), embed: row.mesh_embed === true, view, control, expires_in: minutes * 60, logout_url: `${row.mesh_base_url}/logout` };
-  });
-
   // ---- telemetry (storage and validation live in monitorTelemetry.js) --------------------------------------------------------------
   const telemetry = createTelemetry({ q, now, error: (...args) => new MonitorError(...args) });
   const ingestTelemetry = (agent, input) => telemetry.ingest(agent, input);
@@ -632,7 +558,7 @@ const createService = ({ queryable = db, now = () => Date.now() } = {}) => {
   const purgeTelemetry = () => telemetry.purge();
 
   return {
-    ingestTelemetry, agentTelemetry, companyOverview, purgeTelemetry, setRemote, getRemoteSettings, setRemoteSettings, getMeshSettings, setMeshSettings, testMesh, setMeshNode, createMeshSession,
+    ingestTelemetry, agentTelemetry, companyOverview, purgeTelemetry, setRemote, getRemoteSettings, setRemoteSettings,
     instance, instanceKey, signConfig, ensureBuiltinProfiles, listProfiles, createProfile, updateProfile, duplicateProfile, setProfileActive, profileAgents,
     listCompanies, createCompany, updateCompany, removeCompany, installInfo,
     createInvite, listInvites, revokeInvite, windowStatus, openWindow, closeWindow, enroll, authenticate, heartbeat,
