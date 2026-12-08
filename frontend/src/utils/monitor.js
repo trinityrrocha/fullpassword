@@ -98,4 +98,13 @@ export const isMeshBaseUrl = (value) => {
     return url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash && (url.pathname === '/' || url.pathname === '') && url.hostname.includes('.') && !/^[\d.]+$/.test(url.hostname) && !url.hostname.startsWith('[');
   } catch { return false; }
 };
+export const isMeshInstallUrl = (value) => {
+  const v = String(value || '').trim();
+  if (!v) return true;
+  if (v.length > 300 || [...v].some((ch) => ch.charCodeAt(0) <= 32 || ch.charCodeAt(0) === 127 || '"\'<>\\`'.includes(ch))) return false;
+  try {
+    const url = new URL(v);
+    return url.protocol === 'https:' && !url.username && !url.password && !url.hash && url.hostname.includes('.') && !/^[\d.]+$/.test(url.hostname) && !url.hostname.startsWith('[');
+  } catch { return false; }
+};
 export const isMeshKey = (value) => /^[0-9a-fA-F]{160}$/.test(String(value || '').trim());

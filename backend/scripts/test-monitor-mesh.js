@@ -58,6 +58,9 @@ async function run() {
   assert.equal(mesh.tokenMinutes(undefined), 5); assert.equal(mesh.tokenMinutes(30), 30);
   for (const bad of [0, 31, 1.5, '5']) assert.throws(() => mesh.tokenMinutes(bad), (e) => e.code === 'MONITOR_MESH_TTL_INVALID');
   assert.equal(mesh.nodeId(NODE), NODE); assert.equal(mesh.nodeId(''), null);
+  const INVITE = 'https://acesso.exemplo.com/agentinvite?c=AbC123&m=Loja';
+  assert.equal(mesh.installUrl(INVITE), INVITE); assert.equal(mesh.installUrl(''), null); assert.equal(mesh.installUrl(null), null);
+  for (const bad of ['http://acesso.exemplo.com/x', 'https://10.0.0.5/x', 'https://u:p@acesso.exemplo.com/x', 'https://acesso.exemplo.com/x#frag', 'javascript:alert(1)', 'https://localhost/x', 'https://acesso.exemplo.com/x y', 'https://acesso.exemplo.com/"x', 'https://acesso.exemplo.com/' + 'a'.repeat(300)]) assert.throws(() => mesh.installUrl(bad), (e) => e.code === 'MONITOR_MESH_INSTALL_URL_INVALID', String(bad).slice(0, 40));
   for (const bad of ['node//short', 'mesh//' + 'A'.repeat(64), 'node//' + 'A'.repeat(65), 'node/' + 'A'.repeat(64), 'node//' + 'A'.repeat(63) + '/', 'node//' + 'A'.repeat(63) + ' ', 123]) assert.throws(() => mesh.nodeId(bad), (e) => e.code === 'MONITOR_MESH_NODE_INVALID', String(bad));
   assert.equal(mesh.userId('', 'LabAdmin'), 'user//labadmin'); assert.equal(mesh.userId('cli1', 'Ana'), 'user/cli1/ana');
 
@@ -146,6 +149,16 @@ async function run() {
   const withNode = await service.setMeshNode(agent.id, { mesh_node_id: NODE }, ADMIN);
   assert.equal(withNode.mesh_node_id, NODE);
   await assert.rejects(service.setMeshNode(agent.id, { mesh_node_id: 'node//curto' }, ADMIN), code('MONITOR_MESH_NODE_INVALID'));
+
+  // The agent invitation link of a company: https only, kept when left out, removed when emptied
+  const LINK = 'https://acesso.exemplo.com/agentinvite?c=AbC123';
+  const firm = await service.createCompany({ name: 'Padaria do Link' });
+  assert.equal(firm.remote_install_url, null);
+  await assert.rejects(service.updateCompany(firm.id, { name: 'Padaria do Link', remote_install_url: 'http://acesso.exemplo.com/x' }), code('MONITOR_MESH_INSTALL_URL_INVALID', 400));
+  assert.equal((await service.updateCompany(firm.id, { name: 'Padaria do Link', remote_install_url: LINK })).remote_install_url, LINK);
+  assert.equal((await service.updateCompany(firm.id, { name: 'Padaria do Link' })).remote_install_url, LINK, 'leaving it out keeps the saved link');
+  assert.equal((await service.updateCompany(firm.id, { name: 'Padaria do Link', remote_install_url: '' })).remote_install_url, null, 'an empty value removes it');
+  assert.equal((await service.createCompany({ name: 'Loja com Link', remote_install_url: LINK })).remote_install_url, LINK);
   assert.equal((await service.setMeshNode(agent.id, { mesh_node_id: '' }, ADMIN)).mesh_node_id, null, 'empty clears it');
   await service.setMeshNode(agent.id, { mesh_node_id: NODE }, ADMIN);
   const history = (await pg.query("SELECT detail FROM monitor_agent_events WHERE agent_id = $1 AND kind = 'mesh_node_changed'", [agent.id])).rows;

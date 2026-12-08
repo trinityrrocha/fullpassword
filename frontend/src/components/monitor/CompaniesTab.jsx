@@ -42,7 +42,9 @@ export default function CompaniesTab({ companies, profiles, onChanged }) {
           <tbody className="divide-y divide-slate-200 dark:divide-slate-700">
             {companies.map((c) => (
               <tr key={c.id}>
-                <td className="p-2 font-medium">{c.name}</td>
+                <td className="p-2 font-medium">{c.name}
+                  {c.remote_install_url && <a href={c.remote_install_url} target="_blank" rel="noopener noreferrer" className="ml-2 text-xs font-normal text-blue-700 underline dark:text-blue-300" aria-label={`Instalar o acesso remoto em ${c.name}`}>Instalar acesso remoto</a>}
+                </td>
                 <td className="p-2">{c.responsible || '—'}</td>
                 <td className="p-2">{c.agents}</td>
                 <td className="p-2">{c.active_links}</td>

@@ -13,7 +13,7 @@ const verifyRuntimeSchema=async(queryable=db)=>{
   await queryable.query('SELECT s.rbl_enabled,s.rbl_batch_size,s.rbl_interval_hours,s.rbl_domains_per_day,s.rbl_recheck_hours,s.rbl_zones,s.rbl_last_run_at,d.next_rbl_check_at,c.status,c.results,c.ips,c.detail,u.domains FROM dm_settings s CROSS JOIN dm_domains d CROSS JOIN dm_rbl_checks c CROSS JOIN dm_rbl_usage u LIMIT 0');
   await queryable.query('SELECT user_id,can_view,can_edit,can_add,can_delete FROM client_user_access LIMIT 0');
   await queryable.query('SELECT s.digest_times,s.weekly_day,s.weekly_time,s.last_digest_slot,s.last_weekly_slot,u.mailreport_enabled,u.reputation_enabled,u.last_digest_at FROM mailreport_notification_settings s CROSS JOIN user_mail_notifications u LIMIT 0');
-  await queryable.query('SELECT id,name,responsible FROM monitor_companies LIMIT 0');
+  await queryable.query('SELECT id,name,responsible,remote_install_url FROM monitor_companies LIMIT 0');
   await queryable.query('SELECT company_id,max_uses,uses,auto_approve,unit,profile_id FROM monitor_enrollment_invites LIMIT 0');
   await queryable.query('SELECT company_id FROM monitor_agents LIMIT 0');
   await queryable.query('SELECT agent_id,kind,target,collected_at,company_id,n,loss_pct,latency_ms,jitter_ms,used_pct,max_pct,total_bytes,free_bytes FROM monitor_samples LIMIT 0');

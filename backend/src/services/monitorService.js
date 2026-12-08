@@ -132,26 +132,28 @@ const createService = ({ queryable = db, now = () => Date.now() } = {}) => {
     if (!row) throw new MonitorError('Empresa não encontrada.', 'MONITOR_COMPANY_NOT_FOUND', 404);
     return row;
   };
-  const companyInput = (input) => ({
+  const companyInput = (input) => { try { return companyInputRaw(input); } catch (error) { if (error instanceof mesh.MeshError) throw new MonitorError(error.message, error.code, error.statusCode); throw error; } };
+  const companyInputRaw = (input) => ({
     name: text(input?.name, 120, { required: true, label: 'Nome da empresa' }),
-    responsible: text(input?.responsible, 120, { label: 'Responsável' })
+    responsible: text(input?.responsible, 120, { label: 'Responsável' }),
+    remote_install_url: input?.remote_install_url === undefined ? undefined : mesh.installUrl(input.remote_install_url) // undefined keeps what is saved
   });
   const companyNameTaken = async (name, exceptId = null) => (await q('SELECT 1 FROM monitor_companies WHERE lower(name) = lower($1) AND ($2::uuid IS NULL OR id <> $2)', [name, exceptId])).rows.length > 0;
-  const publicCompany = (c) => ({ id: c.id, name: c.name, responsible: c.responsible, agents: c.agents ?? 0, active_links: c.active_links ?? 0, created_at: c.created_at });
+  const publicCompany = (c) => ({ id: c.id, name: c.name, responsible: c.responsible, remote_install_url: c.remote_install_url || null, agents: c.agents ?? 0, active_links: c.active_links ?? 0, created_at: c.created_at });
   const listCompanies = async () => (await q(`SELECT c.*, (SELECT COUNT(*) FROM monitor_agents a WHERE a.company_id = c.id)::int AS agents,
       (SELECT COUNT(*) FROM monitor_enrollment_invites i WHERE i.company_id = c.id AND i.used_at IS NULL AND i.revoked_at IS NULL AND i.expires_at > $1)::int AS active_links
       FROM monitor_companies c ORDER BY lower(c.name)`, [nowDate()])).rows.map(publicCompany);
   const createCompany = async (input) => {
     const data = companyInput(input);
     if (await companyNameTaken(data.name)) throw new MonitorError('Já existe uma empresa com esse nome.', 'MONITOR_COMPANY_EXISTS', 409);
-    const row = (await q('INSERT INTO monitor_companies (name, responsible) VALUES ($1, $2) RETURNING *', [data.name, data.responsible])).rows[0];
+    const row = (await q('INSERT INTO monitor_companies (name, responsible, remote_install_url) VALUES ($1, $2, $3) RETURNING *', [data.name, data.responsible, data.remote_install_url ?? null])).rows[0];
     return publicCompany(row);
   };
   const updateCompany = async (id, input) => {
     await companyRow(id);
     const data = companyInput(input);
     if (await companyNameTaken(data.name, id)) throw new MonitorError('Já existe uma empresa com esse nome.', 'MONITOR_COMPANY_EXISTS', 409);
-    const row = (await q('UPDATE monitor_companies SET name = $2, responsible = $3, updated_at = CURRENT_TIMESTAMP WHERE id = $1 RETURNING *', [id, data.name, data.responsible])).rows[0];
+    const row = (await q('UPDATE monitor_companies SET name = $2, responsible = $3, remote_install_url = CASE WHEN $4::boolean THEN $5 ELSE remote_install_url END, updated_at = CURRENT_TIMESTAMP WHERE id = $1 RETURNING *', [id, data.name, data.responsible, data.remote_install_url !== undefined, data.remote_install_url ?? null])).rows[0];
     return publicCompany(row);
   };
   const removeCompany = async (id) => {
