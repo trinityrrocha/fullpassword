@@ -67,14 +67,15 @@ jobs:
           $code = Run-Msi @('/i', "`"$env:WORK\agent-0.0.2.msi`"") "$env:WORK\upgrade.log"
           if ($code -ne 0) { Get-Content "$env:WORK\upgrade.log" -Tail 60 | Write-Host; throw "upgrade failed (exit $code)" }
           if ((& $svc).Status -ne 'Running') { throw 'the service is not running after the upgrade' }
-          if (-not (Test-Path (Join-Path $state 'identity.json'))) { throw 'the upgrade lost the agent identity' }
+          # The identity file only exists after the agent reaches a server once (here it is unreachable), so check the saved configuration.
+          if (-not (Test-Path (Join-Path $state 'config.json'))) { throw 'the upgrade lost the saved configuration' }
 
           # 4. Uninstall keeps the identity; a later install without parameters picks it up again.
           $code = Run-Msi @('/x', "`"$env:WORK\agent-0.0.2.msi`"") "$env:WORK\uninstall.log"
           if ($code -ne 0) { throw "uninstall failed (exit $code)" }
           if (& $svc) { throw 'the service is still registered after uninstall' }
           if (Test-Path $setup) { throw 'the setup folder was left behind' }
-          if (-not (Test-Path (Join-Path $state 'identity.json'))) { throw 'uninstall without PURGE removed the identity' }
+          if (-not (Test-Path (Join-Path $state 'config.json'))) { throw 'uninstall without PURGE removed the saved configuration' }
           $code = Run-Msi @('/i', "`"$env:WORK\agent-0.0.2.msi`"") "$env:WORK\reinstall.log"
           if ($code -ne 0 -or (& $svc).Status -ne 'Running') { Get-Content "$env:WORK\reinstall.log" -Tail 60 | Write-Host; throw 'reinstall from the saved configuration failed' }
 
