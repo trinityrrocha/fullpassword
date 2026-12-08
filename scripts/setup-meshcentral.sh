@@ -75,7 +75,7 @@ parse_args() {
 
 load_installation() {
   [ "$EUID" -eq 0 ] || die 'Execute como root: sudo bash scripts/setup-meshcentral.sh'
-  for tool in docker python3 jq openssl; do command -v "$tool" >/dev/null 2>&1 || die "Ferramenta ausente: $tool"; done
+  for tool in docker python3 openssl; do command -v "$tool" >/dev/null 2>&1 || die "Ferramenta ausente: $tool"; done
   [ -f "$PROJECT/.env" ] && [ -f "$PROJECT/docker-compose.yml" ] || die "Instalação do FullPassword não encontrada em $PROJECT."
   local origin
   origin=$(env_value APP_ORIGIN)
@@ -196,12 +196,27 @@ wait_healthy() {
   die 'O contêiner do MeshCentral não ficou saudável.'
 }
 
+# The Nginx config is a single-file bind mount and the helper replaces that file atomically (new inode): a running container, even
+# after a reload, keeps reading the OLD file. Recreating the container makes it bind the new one; then prove it serves the new block.
+recreate_nginx() {
+  compose_in up -d --force-recreate --no-deps nginx
+  local waited=0
+  until docker exec fullpassword_nginx grep -Fq 'FULLPASSWORD MESHCENTRAL BEGIN' /etc/nginx/conf.d/default.conf 2>/dev/null; do
+    [ "$waited" -lt 30 ] || die 'O Nginx em execução não carregou o bloco do MeshCentral. Recrie-o: docker compose up -d --force-recreate --no-deps nginx'
+    sleep 2; waited=$((waited + 2))
+  done
+}
+
 configure_fullpassword() {
-  local key
-  key=$(jq -er '.settings.loginCookieEncryptionKey' "$PROJECT/docker/meshcentral.runtime.json") || die 'Chave de token ausente na configuração.'
-  jq -n --arg host "$MESH_HOST" --arg key "$key" --arg view "$MESH_VIEW_USER" --arg control "$MESH_CONTROL_USER" \
-    '{base_url: ("https://" + $host), login_key: $key, user_view: $view, user_control: $control, domain: "", token_minutes: 5, embed: true}' \
+  # The key goes from the root-only config file straight into the pipe: never argv, environment or log.
+  python3 - "$PROJECT/docker/meshcentral.runtime.json" "$MESH_HOST" "$MESH_VIEW_USER" "$MESH_CONTROL_USER" <<'PY' \
     | compose_in exec -T backend node scripts/configure-meshcentral.js || die 'Não foi possível gravar a configuração no FullPassword.'
+import json, sys
+config, host, view, control = sys.argv[1:5]
+key = json.load(open(config, encoding='utf-8'))['settings']['loginCookieEncryptionKey']
+print(json.dumps({'base_url': 'https://' + host, 'login_key': key, 'user_view': view, 'user_control': control,
+                  'domain': '', 'token_minutes': 5, 'embed': True}))
+PY
 }
 
 # Cloudflare Tunnel installs: route the new hostname through the same tunnel and keep the catch-all rule last.
@@ -260,8 +275,7 @@ main() {
   create_accounts
   compose_in up -d meshcentral
   wait_healthy
-  compose_in up -d --no-deps nginx
-  compose_in exec -T nginx nginx -s reload >/dev/null 2>&1 || true
+  recreate_nginx
   configure_fullpassword
   configure_tunnel
   write_summary
