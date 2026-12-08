@@ -84,11 +84,26 @@ NGINX_TEST_FAIL=yes
 if (configure_nginx) >/dev/null 2>&1; then echo 'nginx -t falhou e foi ignorado'; exit 1; fi
 assert_lacks 'FULLPASSWORD MESHCENTRAL BEGIN' "$NGINX_CONF"   # restaurado, sem o bloco
 
+# A configuração do painel segue pelo pipe (a chave nunca vai em argumentos) e não depende de jq.
+KEY_NOW=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['settings']['loginCookieEncryptionKey'])" "$PROJECT/docker/meshcentral.runtime.json")
+compose_in() { printf '%s\n' "$*" >> "$LOG"; [ "$1" != exec ] || cat > "$T/payload"; }
+configure_fullpassword
+python3 - "$T/payload" "$KEY_NOW" <<'PY'
+import json, sys
+payload = json.load(open(sys.argv[1]))
+assert payload['login_key'] == sys.argv[2] and payload['base_url'] == 'https://acesso.empresa.com.br', payload.keys()
+assert payload['user_view'] == 'fpview' and payload['user_control'] == 'fpcontrol' and payload['embed'] is True
+PY
+assert_lacks "$KEY_NOW" "$LOG"   # a chave não aparece em nenhum comando registrado
+
 # Segurança do script e do compose.
 assert_lacks 'ports:' docker-compose.meshcentral.yml
 assert_has 'cap_drop: [ALL]' docker-compose.meshcentral.yml
 assert_has 'no-new-privileges:true' docker-compose.meshcentral.yml
 assert_has '@sha256:' scripts/setup-meshcentral.sh
+assert_has 'up -d --force-recreate --no-deps nginx' scripts/setup-meshcentral.sh   # o bind mount de arquivo único não enxerga o arquivo trocado
+assert_lacks 'nginx -s reload' scripts/setup-meshcentral.sh
+assert_lacks '(^|[^a-z])jq ' scripts/setup-meshcentral.sh                          # servidores antigos não têm jq
 assert_lacks 'echo .*(KEY|key).*>>|printf .*loginCookieEncryptionKey' scripts/setup-meshcentral.sh
 assert_lacks 'MESHCENTRAL_IMAGE:-ghcr.io/ylianst/meshcentral:latest|:latest' docker-compose.meshcentral.yml
 echo 'OK: MeshCentral integrado: pergunta do instalador, COMPOSE_FILE, .env, chave única, Nginx com restauração e contêiner sem porta publicada'
