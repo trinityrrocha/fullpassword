@@ -85,7 +85,7 @@ main() {
   install -d -o root -g root -m 0700 "$AUTO"
   install -o root -g root -m 0644 "$PROJECT/docker-compose.yml" "$AUTO/docker-compose.yml"
   local initial_mounts=no
-  if grep -Fxq 'COMPOSE_FILE=docker-compose.yml:docker-compose.webupdate-mounts.yml' "$PROJECT/.env"; then
+  if grep -Eq '^COMPOSE_FILE=docker-compose\.yml:docker-compose\.webupdate-mounts\.yml(:docker-compose\.meshcentral\.yml)?$' "$PROJECT/.env"; then
     install -o root -g root -m 0644 "$HERE/docker-compose.webupdate-mounts.yml" "$AUTO/webupdate-mounts.yml"
     initial_mounts=yes
   fi

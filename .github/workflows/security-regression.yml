@@ -261,6 +261,38 @@ jobs:
           docker image inspect --format '{{.Id}}' fullpassword-audit-backend fullpassword-audit-frontend
       - name: Verify real Nginx client IP trust, spoof rejection and isolated counters
         run: python3 scripts/tests/client-ip-nginx.py
+      - name: Verify integrated MeshCentral (generated files, installer script, real pinned image with synthetic data)
+        run: |
+          set -euo pipefail
+          python3 scripts/tests/meshcentral-integration.py
+          bash scripts/tests/meshcentral-setup.sh
+          bash -n scripts/install.sh scripts/setup-meshcentral.sh
+          IMAGE=$(sed -n "s/^MESHCENTRAL_IMAGE_DEFAULT='\(.*\)'$/\1/p" scripts/setup-meshcentral.sh)
+          case "$IMAGE" in ghcr.io/ylianst/meshcentral:*@sha256:*) ;; *) echo 'MeshCentral image must be pinned by digest'; exit 1 ;; esac
+          WORK=$(mktemp -d)
+          trap 'docker rm -f fp-mesh >/dev/null 2>&1 || true; docker volume rm fp-mesh-data >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
+          openssl rand -hex 80 > "$WORK/key"
+          python3 scripts/meshcentral-integration.py config --domain cofre.example.com --host acesso.example.com --key-file "$WORK/key" --out "$WORK/config.json"
+          chmod 644 "$WORK/config.json"
+          docker volume create fp-mesh-data >/dev/null
+          COMMON=(--cap-drop ALL --security-opt no-new-privileges:true -e NODE_ENV=production -e CONFIG_FILE=/opt/meshcentral/meshcentral-data/config.json -e DYNAMIC_CONFIG=false -v fp-mesh-data:/opt/meshcentral/meshcentral-data -v "$WORK/config.json:/opt/meshcentral/meshcentral-data/config.json:ro")
+          for user in fpview fpcontrol fpadmin; do
+            docker run --rm "${COMMON[@]}" --entrypoint node "$IMAGE" meshcentral --createaccount "$user" --pass "Synthetic$(openssl rand -hex 8)Aa1" >/dev/null
+          done
+          docker run --rm "${COMMON[@]}" --entrypoint node "$IMAGE" meshcentral --adminaccount fpadmin >/dev/null
+          docker run -d --name fp-mesh "${COMMON[@]}" --memory 768m --pids-limit 512 "$IMAGE" >/dev/null
+          for attempt in $(seq 1 60); do
+            docker exec fp-mesh curl -fsS http://127.0.0.1:4430/health.ashx >/dev/null 2>&1 && break
+            [ "$attempt" -lt 60 ] || { docker logs --tail 40 fp-mesh; exit 1; }
+            sleep 2
+          done
+          docker exec fp-mesh curl -sSI -H 'Host: acesso.example.com' http://127.0.0.1:4430/ | grep -Fq "frame-ancestors 'self' https://cofre.example.com"
+          if docker exec fp-mesh curl -sSI -H 'Host: acesso.example.com' http://127.0.0.1:4430/ | grep -qi '^x-frame-options'; then echo 'unexpected X-Frame-Options'; exit 1; fi
+          TOKEN=$(KEY=$(cat "$WORK/key") node -e "const m=require('./backend/src/services/monitorMesh.js');process.stdout.write(m.loginToken({keyHex:process.env.KEY,user:m.userId('','fpview'),minutes:5}))")
+          login() { docker exec fp-mesh curl -sS -D - -o /dev/null -H 'Host: acesso.example.com' -H 'X-Forwarded-Proto: https' "http://127.0.0.1:4430/?login=$1&viewmode=11" | sed -n 's/^[Ss]et-[Cc]ookie: xid=\([^;]*\);.*/\1/p' | head -n1 | base64 -d 2>/dev/null || true; }
+          login "$TOKEN" | grep -Fq 'user//fpview'
+          if login "$TOKEN" | grep -Fq 'user//fpview'; then echo 'login token was accepted twice'; exit 1; fi
+          echo 'MeshCentral real image OK: config read-only mount, accounts, health, framing origin, single-use login token'
       - name: Start final non-root backend with isolated PostgreSQL
         run: |
           docker network create fp-audit
