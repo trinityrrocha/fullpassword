@@ -1,0 +1,157 @@
+name: Agent packaging
+# Self-test of the Windows MSI and of the signing pipeline. It signs with a THROWAWAY certificate created inside the job:
+# the real certificate's private key never exists on GitHub.
+on:
+  pull_request:
+    paths:
+      - agent/**
+      - scripts/windows/**
+      - .github/workflows/agent-packaging.yml
+      - .github/workflows/agent-release.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  msi:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5
+        with:
+          go-version-file: agent/go.mod
+          cache: false
+      - name: Build the agent and two unsigned MSI versions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $work = Join-Path $env:RUNNER_TEMP 'pkg'
+          New-Item -ItemType Directory -Force -Path $work | Out-Null
+          $env:CGO_ENABLED = '0'
+          Push-Location agent
+          go build -trimpath -ldflags "-X main.version=0.0.1+selftest" -o "$work\fpagent.exe" ./cmd/fpagent
+          Pop-Location
+          ./agent/packaging/windows/Build-AgentMsi.ps1 -AgentExe "$work\fpagent.exe" -Version 0.0.1 -Output "$work\agent-0.0.1.msi"
+          ./agent/packaging/windows/Build-AgentMsi.ps1 -AgentExe "$work\fpagent.exe" -Version 0.0.2 -Output "$work\agent-0.0.2.msi"
+          "WORK=$work" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: MSI lifecycle (launch condition, install, upgrade without parameters, uninstall, purge)
+        timeout-minutes: 12
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Run-Msi([string[]]$arguments, [string]$log) {
+            $p = Start-Process msiexec.exe -ArgumentList ($arguments + @('/qn', '/l*v', "`"$log`"")) -Wait -PassThru
+            return $p.ExitCode
+          }
+          $state = Join-Path $env:ProgramData 'FullPassword\Agent'
+          $setup = Join-Path $env:ProgramFiles 'FullPassword\Agent Setup'
+          $svc = { Get-Service FullPasswordAgent -ErrorAction SilentlyContinue }
+
+          # 1. Without parameters and without an earlier installation the package refuses to install (it would leave no service).
+          $code = Run-Msi @('/i', "`"$env:WORK\agent-0.0.1.msi`"") "$env:WORK\launch.log"
+          if ($code -eq 0 -or (& $svc)) { throw "the launch condition did not stop an install without a server (exit $code)" }
+
+          # 2. Install with a server and an invite: service running, invite never in the installer log.
+          $code = Run-Msi @('/i', "`"$env:WORK\agent-0.0.1.msi`"", 'SERVER=https://127.0.0.1:9', 'INVITE=fpmi_SYNTHETIC_TEST_ONLY') "$env:WORK\install.log"
+          if ($code -ne 0) { Get-Content "$env:WORK\install.log" -Tail 60 | Write-Host; throw "install failed (exit $code)" }
+          if ((& $svc).Status -ne 'Running') { throw 'the service is not running after the MSI install' }
+          # The invite is single use, but it must still never be written to a log (support logs get shared). Report WHERE it shows up.
+          $leaks = @(Select-String -Path "$env:WORK\install.log" -Pattern 'fpmi_SYNTHETIC_TEST_ONLY')
+          $leaked = $leaks.Count -gt 0
+          if ($leaked) { Write-Host "::warning::the invite appears $($leaks.Count) time(s) in the installer log"; $leaks | Select-Object -First 12 | ForEach-Object { Write-Host ('LEAK line {0}: {1}' -f $_.LineNumber, $_.Line.Trim()) } }
+          if (-not (Test-Path (Join-Path $state 'config.json'))) { throw 'no configuration was saved' }
+
+          # 3. Upgrade by a newer MSI WITHOUT parameters: the saved server and identity are reused.
+          $code = Run-Msi @('/i', "`"$env:WORK\agent-0.0.2.msi`"") "$env:WORK\upgrade.log"
+          if ($code -ne 0) { Get-Content "$env:WORK\upgrade.log" -Tail 60 | Write-Host; throw "upgrade failed (exit $code)" }
+          if ((& $svc).Status -ne 'Running') { throw 'the service is not running after the upgrade' }
+          # The identity file only exists after the agent reaches a server once (here it is unreachable), so check the saved configuration.
+          if (-not (Test-Path (Join-Path $state 'config.json'))) { throw 'the upgrade lost the saved configuration' }
+
+          # 4. Uninstall keeps the identity; a later install without parameters picks it up again.
+          $code = Run-Msi @('/x', "`"$env:WORK\agent-0.0.2.msi`"") "$env:WORK\uninstall.log"
+          if ($code -ne 0) { throw "uninstall failed (exit $code)" }
+          if (& $svc) { throw 'the service is still registered after uninstall' }
+          if (Test-Path $setup) { throw 'the setup folder was left behind' }
+          if (-not (Test-Path (Join-Path $state 'config.json'))) { throw 'uninstall without PURGE removed the saved configuration' }
+          $code = Run-Msi @('/i', "`"$env:WORK\agent-0.0.2.msi`"") "$env:WORK\reinstall.log"
+          if ($code -ne 0 -or (& $svc).Status -ne 'Running') { Get-Content "$env:WORK\reinstall.log" -Tail 60 | Write-Host; throw 'reinstall from the saved configuration failed' }
+
+          # 5. PURGE=1 removes everything.
+          $code = Run-Msi @('/x', "`"$env:WORK\agent-0.0.2.msi`"", 'PURGE=1') "$env:WORK\purge.log"
+          if ($code -ne 0) { throw "purge failed (exit $code)" }
+          if (& $svc) { throw 'the service is still registered after PURGE' }
+          if (Test-Path $state) { throw 'PURGE=1 left the state folder behind' }
+          if ($leaked) { throw 'the invite leaked into the installer log (see the LEAK lines above)' }
+          Write-Host 'MSI lifecycle OK'
+      - name: Signing pipeline with a throwaway certificate (sign, verify, tamper, wrong certificate, extraction)
+        timeout-minutes: 12
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sign = './scripts/windows/Sign-FullPasswordAgent.ps1'
+          $verify = './scripts/windows/Verify-AgentSignature.ps1'
+          $dir = Join-Path $env:RUNNER_TEMP 'sig'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          function New-TestCert([string]$name) {
+            New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=$name" -KeyAlgorithm RSA -KeyLength 3072 -HashAlgorithm SHA256 -CertStoreLocation Cert:\CurrentUser\My
+          }
+          function Sha256Hex($cert) { $s = [System.Security.Cryptography.SHA256]::Create(); ([BitConverter]::ToString($s.ComputeHash($cert.RawData)) -replace '-', '') }
+          function Write-Policy($cert, [string]$file) {
+            Export-Certificate -Cert $cert -FilePath "$dir\$file.cer" -Type CERT | Out-Null
+            [ordered]@{ certificateFile = "$file.cer"; sha1 = $cert.Thumbprint; sha256 = (Sha256Hex $cert); trust = 'self-signed'; requireTimestamp = $false } |
+              ConvertTo-Json | Set-Content -Encoding utf8 "$dir\$file.json"
+            return "$dir\$file.json"
+          }
+          function Expect-Failure([scriptblock]$block, [string]$why, [string]$match = '') {
+            try { & $block | Out-Null } catch { if ($match -and $_.Exception.Message -notmatch $match) { throw "failed for the wrong reason ($why): $($_.Exception.Message)" }; Write-Host "OK (refused): $why"; return }
+            throw "should have been refused: $why"
+          }
+          Write-Host '== creating throwaway certificates'
+          $good = New-TestCert 'Fullpassword Selftest'
+          $other = New-TestCert 'Somebody Else'
+          $policy = Write-Policy $good 'good'
+          $policyOther = Write-Policy $other 'other'
+
+          # Sign the executable, then build the MSI from the SIGNED executable and sign the MSI (the release order).
+          Write-Host '== signing the executable'
+          & $sign -Path "$env:WORK\fpagent.exe" -Output "$dir\fpagent-signed.exe" -CertificateThumbprint $good.Thumbprint -NoTimestamp
+          Write-Host '== verifying it (trusting the throwaway certificate)'
+          & $verify -Path "$dir\fpagent-signed.exe" -PolicyFile $policy -Chain Strict -TrustPinnedCertificate -AllowNoTimestamp
+          Write-Host '== building and signing the MSI'
+          ./agent/packaging/windows/Build-AgentMsi.ps1 -AgentExe "$dir\fpagent-signed.exe" -Version 0.0.3 -Output "$dir\agent-unsigned.msi"
+          & $sign -Path "$dir\agent-unsigned.msi" -Output "$dir\agent.msi" -CertificateThumbprint $good.Thumbprint -NoTimestamp
+          & $verify -Path "$dir\agent.msi" -PolicyFile $policy -Chain Strict -AllowNoTimestamp
+
+          # The MSI must carry exactly the signed executable.
+          $admin = Join-Path $dir 'admin'
+          Write-Host '== extracting the MSI (administrative install)'
+          $proc = Start-Process msiexec.exe -ArgumentList @('/a', "`"$dir\agent.msi`"", '/qn', "TARGETDIR=`"$admin`"") -PassThru
+          if (-not $proc.WaitForExit(180000)) { $proc.Kill(); throw 'msiexec /a did not finish in 3 minutes' }
+          $embedded = Get-ChildItem $admin -Recurse -Filter fpagent.exe | Select-Object -First 1
+          if (-not $embedded) { throw 'the executable is not inside the MSI' }
+          & $verify -Path $embedded.FullName -PolicyFile $policy -Chain Strict -AllowNoTimestamp
+          if ((Get-FileHash $embedded.FullName).Hash -ne (Get-FileHash "$dir\fpagent-signed.exe").Hash) { throw 'the executable inside the MSI is not the signed one' }
+
+          Write-Host '== things that must be refused'
+          # Things that MUST be refused.
+          Expect-Failure { & $verify -Path "$env:WORK\fpagent.exe" -PolicyFile $policy -Chain Strict -AllowNoTimestamp } 'unsigned executable'
+          Expect-Failure { & $verify -Path "$dir\agent.msi" -PolicyFile $policy -Chain Strict } 'signature without a timestamp' 'carimbo de tempo'
+          foreach ($name in 'agent.msi', 'fpagent-signed.exe') {
+            $bytes = [System.IO.File]::ReadAllBytes("$dir\$name")
+            $bytes[[int]($bytes.Length * 0.4)] = $bytes[[int]($bytes.Length * 0.4)] -bxor 0xFF
+            [System.IO.File]::WriteAllBytes("$dir\tampered-$name", $bytes)
+            Expect-Failure { & $verify -Path "$dir\tampered-$name" -PolicyFile $policy -Chain PinnedOnly -AllowNoTimestamp } "tampered $name"
+          }
+          # Signed by ANOTHER certificate that Windows trusts: valid for Windows, but not the pinned one.
+          & $sign -Path "$env:WORK\fpagent.exe" -Output "$dir\other-signed.exe" -CertificateThumbprint $other.Thumbprint -NoTimestamp
+          & $verify -Path "$dir\other-signed.exe" -PolicyFile $policyOther -Chain Strict -TrustPinnedCertificate -AllowNoTimestamp
+          Expect-Failure { & $verify -Path "$dir\other-signed.exe" -PolicyFile $policy -Chain Strict -AllowNoTimestamp } 'valid signature by a certificate that is not the pinned one' 'não é o certificado fixado'
+          # A swapped .cer that no longer matches the policy fingerprints.
+          Copy-Item "$dir\other.cer" "$dir\swapped.cer"
+          (Get-Content "$dir\good.json" -Raw | ConvertFrom-Json) | ForEach-Object { $_.certificateFile = 'swapped.cer'; $_ } | ConvertTo-Json | Set-Content -Encoding utf8 "$dir\swapped.json"
+          Expect-Failure { & $verify -Path "$dir\agent.msi" -PolicyFile "$dir\swapped.json" -Chain Strict -AllowNoTimestamp } 'certificate file that does not match the policy' 'não corresponde'
+          Write-Host 'Signing pipeline OK'

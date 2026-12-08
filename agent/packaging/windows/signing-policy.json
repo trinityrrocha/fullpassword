@@ -1,0 +1,9 @@
+{
+  "$comment": "Certificado fixado para assinar o agente. Troque o .cer e estes valores ao migrar para um certificado de uma autoridade (ou SignPath).",
+  "certificateFile": "trust/Fullpassword-CodeSigning.cer",
+  "subject": "CN=Fullpassword",
+  "sha1": "73F15801FBB5556E62E7773D64A1929B8A45D0B2",
+  "sha256": "E93B53F34E0FCF4DB74F9B76C4FCCE30AB95ED8054D30E38924C06F3600D1D86",
+  "trust": "self-signed",
+  "requireTimestamp": true
+}
