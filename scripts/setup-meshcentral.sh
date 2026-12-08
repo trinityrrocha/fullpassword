@@ -42,6 +42,25 @@ compose_file_with_mesh() {
   esac
 }
 
+# NGINX_CONF_PATH may be relative to the project (./docker/...) or absolute, depending on which installer wrote the .env.
+resolve_conf_path() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$PROJECT" "${1#./}" ;;
+  esac
+}
+
+# Older installers did not write INSTALL_MODE. The Client-IP mode (or the Nginx file itself) says which kind of install this is.
+detect_install_mode() {
+  local mode
+  mode=$(env_value INSTALL_MODE)
+  if [ -n "$mode" ]; then printf '%s' "$mode"; return; fi
+  if [ "${CLIENT_IP_MODE:-}" = cloudflare_tunnel ]; then printf 'cloudflare_tunnel'; return; fi
+  if grep -Eq '^[[:space:]]*listen 443 ssl' "$NGINX_CONF" 2>/dev/null; then printf 'public_ip'; return; fi
+  [ -f /etc/cloudflared/config.yml ] && { printf 'cloudflare_tunnel'; return; }
+  printf 'public_ip'
+}
+
 parse_args() {
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -62,12 +81,12 @@ load_installation() {
   origin=$(env_value APP_ORIGIN)
   [[ "$origin" =~ ^https://([a-z0-9.-]+)$ ]] || die 'APP_ORIGIN no .env precisa ser https://dominio.'
   DOMAIN="${BASH_REMATCH[1]}"
-  INSTALL_MODE=$(env_value INSTALL_MODE)
   CLIENT_IP_MODE=$(env_value CLIENT_IP_MODE)
   local conf
   conf=$(env_value NGINX_CONF_PATH)
   [ -n "$conf" ] || conf=./docker/nginx.conf
-  NGINX_CONF="$PROJECT/${conf#./}"
+  NGINX_CONF=$(resolve_conf_path "$conf")
+  INSTALL_MODE=$(detect_install_mode)
   [ -f "$NGINX_CONF" ] && grep -Fq '# FULLPASSWORD TRUSTED CLIENT IP' "$NGINX_CONF" \
     || die 'Configuração Nginx do instalador não encontrada (docker/nginx.runtime.conf). Esta instalação não foi feita pelo instalador atual.'
   [ -n "$MESH_HOST" ] || MESH_HOST="acesso.${DOMAIN#*.}"

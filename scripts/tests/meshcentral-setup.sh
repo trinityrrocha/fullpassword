@@ -41,6 +41,15 @@ assert_has 'DB_PASSWORD=NAO_MUDAR' "$PROJECT/.env"
 rm "$PROJECT/.env"; printf 'APP_ORIGIN=https://cofre.empresa.com.br\n' > "$PROJECT/.env"
 [ "$(compose_file_with_mesh)" = 'docker-compose.yml:docker-compose.meshcentral.yml' ] || { echo 'sem COMPOSE_FILE: base + MeshCentral'; exit 1; }
 
+# Instalações antigas: caminho absoluto no .env e sem INSTALL_MODE.
+[ "$(resolve_conf_path /opt/fullpassword/docker/nginx.runtime.conf)" = /opt/fullpassword/docker/nginx.runtime.conf ] || { echo 'caminho absoluto deve ser preservado'; exit 1; }
+[ "$(resolve_conf_path ./docker/nginx.runtime.conf)" = "$PROJECT/docker/nginx.runtime.conf" ] || { echo 'caminho relativo deve ser resolvido no projeto'; exit 1; }
+NGINX_CONF="$T/none.conf"
+CLIENT_IP_MODE=cloudflare_tunnel; [ "$(detect_install_mode)" = cloudflare_tunnel ] || { echo 'tunnel deve ser inferido do CLIENT_IP_MODE'; exit 1; }
+CLIENT_IP_MODE=direct; printf '    listen 443 ssl;\n' > "$NGINX_CONF"; [ "$(detect_install_mode)" = public_ip ] || { echo 'TLS no Nginx indica IP público'; exit 1; }
+printf 'INSTALL_MODE=cloudflare_proxy\n' >> "$PROJECT/.env"; [ "$(detect_install_mode)" = cloudflare_proxy ] || { echo 'INSTALL_MODE explícito deve prevalecer'; exit 1; }
+sed -i '/^INSTALL_MODE=/d' "$PROJECT/.env"
+
 # A configuração é gerada uma única vez: repetir não troca a chave de token.
 HERE="$REPO"; DOMAIN=cofre.empresa.com.br; MESH_HOST=acesso.empresa.com.br
 configure_meshcentral_files > /dev/null
