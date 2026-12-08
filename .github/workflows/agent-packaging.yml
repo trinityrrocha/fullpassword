@@ -38,6 +38,7 @@ jobs:
           ./agent/packaging/windows/Build-AgentMsi.ps1 -AgentExe "$work\fpagent.exe" -Version 0.0.2 -Output "$work\agent-0.0.2.msi"
           "WORK=$work" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: MSI lifecycle (launch condition, install, upgrade without parameters, uninstall, purge)
+        timeout-minutes: 12
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -87,6 +88,7 @@ jobs:
           if ($leaked) { throw 'the invite leaked into the installer log (see the LEAK lines above)' }
           Write-Host 'MSI lifecycle OK'
       - name: Signing pipeline with a throwaway certificate (sign, verify, tamper, wrong certificate, extraction)
+        timeout-minutes: 12
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -108,26 +110,33 @@ jobs:
             try { & $block | Out-Null } catch { if ($match -and $_.Exception.Message -notmatch $match) { throw "failed for the wrong reason ($why): $($_.Exception.Message)" }; Write-Host "OK (refused): $why"; return }
             throw "should have been refused: $why"
           }
+          Write-Host '== creating throwaway certificates'
           $good = New-TestCert 'Fullpassword Selftest'
           $other = New-TestCert 'Somebody Else'
           $policy = Write-Policy $good 'good'
           $policyOther = Write-Policy $other 'other'
 
           # Sign the executable, then build the MSI from the SIGNED executable and sign the MSI (the release order).
+          Write-Host '== signing the executable'
           & $sign -Path "$env:WORK\fpagent.exe" -Output "$dir\fpagent-signed.exe" -CertificateThumbprint $good.Thumbprint -NoTimestamp
+          Write-Host '== verifying it (trusting the throwaway certificate)'
           & $verify -Path "$dir\fpagent-signed.exe" -PolicyFile $policy -Chain Strict -TrustPinnedCertificate -AllowNoTimestamp
+          Write-Host '== building and signing the MSI'
           ./agent/packaging/windows/Build-AgentMsi.ps1 -AgentExe "$dir\fpagent-signed.exe" -Version 0.0.3 -Output "$dir\agent-unsigned.msi"
           & $sign -Path "$dir\agent-unsigned.msi" -Output "$dir\agent.msi" -CertificateThumbprint $good.Thumbprint -NoTimestamp
           & $verify -Path "$dir\agent.msi" -PolicyFile $policy -Chain Strict -AllowNoTimestamp
 
           # The MSI must carry exactly the signed executable.
           $admin = Join-Path $dir 'admin'
-          Start-Process msiexec.exe -ArgumentList @('/a', "`"$dir\agent.msi`"", '/qn', "TARGETDIR=`"$admin`"") -Wait | Out-Null
+          Write-Host '== extracting the MSI (administrative install)'
+          $proc = Start-Process msiexec.exe -ArgumentList @('/a', "`"$dir\agent.msi`"", '/qn', "TARGETDIR=`"$admin`"") -PassThru
+          if (-not $proc.WaitForExit(180000)) { $proc.Kill(); throw 'msiexec /a did not finish in 3 minutes' }
           $embedded = Get-ChildItem $admin -Recurse -Filter fpagent.exe | Select-Object -First 1
           if (-not $embedded) { throw 'the executable is not inside the MSI' }
           & $verify -Path $embedded.FullName -PolicyFile $policy -Chain Strict -AllowNoTimestamp
           if ((Get-FileHash $embedded.FullName).Hash -ne (Get-FileHash "$dir\fpagent-signed.exe").Hash) { throw 'the executable inside the MSI is not the signed one' }
 
+          Write-Host '== things that must be refused'
           # Things that MUST be refused.
           Expect-Failure { & $verify -Path "$env:WORK\fpagent.exe" -PolicyFile $policy -Chain Strict -AllowNoTimestamp } 'unsigned executable'
           Expect-Failure { & $verify -Path "$dir\agent.msi" -PolicyFile $policy -Chain Strict } 'signature without a timestamp' 'carimbo de tempo'

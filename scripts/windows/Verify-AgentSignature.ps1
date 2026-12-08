@@ -33,8 +33,12 @@ if ($pinnedSha1 -ne ([string]$policy.sha1).ToUpperInvariant() -or $pinnedSha256 
 }
 
 if ($TrustPinnedCertificate) {
+  # Machine stores when elevated (CI runners): importing into CurrentUser\Root raises a confirmation dialog that never gets answered
+  # in a headless session and hangs the job.
+  $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+  $location = if ($admin) { 'LocalMachine' } else { 'CurrentUser' }
   foreach ($store in 'Root', 'TrustedPublisher') {
-    Import-Certificate -FilePath $certPath -CertStoreLocation "Cert:\CurrentUser\$store" | Out-Null
+    Import-Certificate -FilePath $certPath -CertStoreLocation "Cert:\$location\$store" | Out-Null
   }
 }
 
