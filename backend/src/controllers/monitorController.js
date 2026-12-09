@@ -1,5 +1,6 @@
 const { getService, MonitorError } = require('../services/monitorService');
 const { recordAuditEvent } = require('../services/auditService');
+const { cachedDiscovery } = require('../services/monitorInstallerRelease');
 const { safeLogError } = require('../utils/safeLogger');
 
 // Super Admin only (the router enforces it). Nothing returned here carries a private key, an invite token (except once, at creation) or a signature.
@@ -22,6 +23,7 @@ const action = (name, run, { status = 200, meta = () => ({}) } = {}) => async (r
     return fail(res, error);
   }
 };
+const installerRelease = cachedDiscovery();
 const target = (req) => ({ agent: req.params.id });
 
 module.exports = {
@@ -52,6 +54,7 @@ module.exports = {
   createInvite: action('monitor_invite_created', (req, s) => s.createInvite(req.body, req.user.id), { status: 201, meta: (req, result) => ({ invite: result?.id || null, company: req.body?.company_id || null, max_uses: req.body?.max_uses ?? 1, auto_approve: req.body?.auto_approve === true }) }),
   // The install string is built from the configured address of this installation, never from the request.
   createInstallCode: action('monitor_install_code_created', async (req, s) => ({ ...(await s.createInstallCode(req.body, req.user.id)), server: process.env.APP_ORIGIN || null }), { status: 201, meta: (req, result) => ({ invite: result?.id || null, company: req.body?.company_id || null }) }),
+  installer: action(null, () => installerRelease()),
   revokeInvite: action('monitor_invite_revoked', (req, s) => s.revokeInvite(req.params.id), { meta: (req) => ({ invite: req.params.id }) }),
   getWindow: action(null, (_req, s) => s.windowStatus()),
   openWindow: action('monitor_window_opened', (req, s) => s.openWindow(req.body), { meta: (req) => ({ minutes: req.body?.minutes, max: req.body?.max }) }),
