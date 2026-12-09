@@ -141,7 +141,9 @@ jobs:
           $script:fake = $null
           $script:trusted = $null
           function Start-Fake([string]$mode) {
-            Remove-Item $got -ErrorAction SilentlyContinue
+            Remove-Item $got, $cert -ErrorAction SilentlyContinue
+            # Every start of the fake server makes a NEW certificate: forget the old one and trust the new one.
+            if ($script:trusted) { Remove-Item "Cert:\LocalMachine\Root\$($script:trusted.Thumbprint)" -ErrorAction SilentlyContinue; $script:trusted = $null }
             if ($script:fake) { Stop-Process -Id $script:fake.Id -Force -ErrorAction SilentlyContinue; $script:fake.WaitForExit(5000) | Out-Null }
             $script:fake = Start-Process "$env:WORK\fakeserver.exe" -ArgumentList @('-mode', $mode, '-cert', "`"$cert`"", '-invite-out', "`"$got`"") -PassThru -WindowStyle Hidden
             for ($i = 0; $i -lt 50 -and -not (Test-Path $cert); $i++) { Start-Sleep -Milliseconds 200 }
