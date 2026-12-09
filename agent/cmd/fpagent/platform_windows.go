@@ -86,13 +86,19 @@ func hasSavedServer(stateDir string) bool {
 	return err == nil && cfg.ServerURL != ""
 }
 
-func cmdInstall(args []string, stdout io.Writer) error {
+func cmdInstall(args []string, stdout io.Writer) (err error) {
 	fset := flag.NewFlagSet("install", flag.ContinueOnError)
 	var c commonFlags
 	c.register(fset)
 	if err := fset.Parse(args); err != nil {
 		return err
 	}
+	if err := c.resolveCode(); err != nil {
+		return err
+	}
+	// With -code (the MSI) a refusal by the server is final: nothing may stay installed, so the person can simply run it again with a new code.
+	strict := c.code != ""
+	hadState := hasSavedServer(c.stateDir)
 	if c.server == "" {
 		// Upgrade by the MSI: the service was removed without -purge, so the saved configuration still names the server.
 		if !hasSavedServer(c.stateDir) {
@@ -115,6 +121,25 @@ func cmdInstall(args []string, stdout io.Writer) error {
 		return errors.New("o serviço já está instalado; use 'uninstall' antes")
 	}
 	exe := filepath.Join(installDir(), "fpagent.exe")
+	// With -code (the MSI) ANY failure from here on leaves nothing behind: the program folder, a half-created service and a state folder this
+	// run created are all removed, so the person can run the installer again as if nothing had happened.
+	var created *mgr.Service
+	if strict {
+		defer func() {
+			if err == nil {
+				return
+			}
+			if created != nil {
+				rollbackInstall(created, c.stateDir, !hadState)
+				created.Close()
+				return
+			}
+			_ = os.RemoveAll(installDir())
+			if !hadState {
+				_ = os.RemoveAll(c.stateDir)
+			}
+		}()
+	}
 	if err := copyFile(self, exe); err != nil {
 		return fmt.Errorf("copiando o programa para %s: %w", installDir(), err)
 	}
@@ -135,7 +160,13 @@ func cmdInstall(args []string, stdout io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("criando o serviço: %w", err)
 	}
-	defer s.Close()
+	created = s
+	// The handle must stay open until the clean-up above has used it (deferred calls run last-in first); on success, or without -code, close it here.
+	defer func() {
+		if !(strict && err != nil) {
+			s.Close()
+		}
+	}()
 	// If the service dies, Windows brings it back: 10 s, 30 s, then every minute; the failure counter resets after a day.
 	_ = s.SetRecoveryActions([]mgr.RecoveryAction{
 		{Type: mgr.ServiceRestart, Delay: 10 * time.Second}, {Type: mgr.ServiceRestart, Delay: 30 * time.Second}, {Type: mgr.ServiceRestart, Delay: time.Minute},
@@ -144,14 +175,52 @@ func cmdInstall(args []string, stdout io.Writer) error {
 		return fmt.Errorf("serviço criado, mas não iniciou: %w", err)
 	}
 	fmt.Fprintf(stdout, "Serviço %q instalado e iniciado. Verificando o registro no servidor…\n", serviceName)
-	reportEnrollment(st, c.stateDir, stdout, 45*time.Second)
+	if reportEnrollment(st, c.stateDir, stdout, 45*time.Second) == enrollRefused && strict {
+		return errors.New("o servidor recusou o código de instalação (inválido, expirado ou já usado). Gere outro em Monitoramento > Agentes > Adicionar agente. Nada foi instalado")
+	}
 	return nil
 }
+
+// rollbackInstall removes what this install created: the service and the program folder, and the state folder when it did not exist before.
+func rollbackInstall(s *mgr.Service, stateDir string, purgeState bool) {
+	if status, err := s.Query(); err == nil && status.State != svc.Stopped {
+		_, _ = s.Control(svc.Stop)
+		for i := 0; i < 30; i++ {
+			if st, err := s.Query(); err != nil || st.State == svc.Stopped {
+				break
+			}
+			time.Sleep(time.Second)
+		}
+	}
+	_ = s.Delete()
+	removeAllRetry(installDir())
+	if purgeState {
+		removeAllRetry(stateDir)
+	}
+}
+
+// removeAllRetry deletes a folder, retrying for a few seconds: a program that has only just stopped can still hold its file for a moment.
+func removeAllRetry(dir string) {
+	for i := 0; i < 20; i++ {
+		if err := os.RemoveAll(dir); err == nil {
+			return
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
+type enrollOutcome int
+
+const (
+	enrollWaiting enrollOutcome = iota // no answer yet (server unreachable, or still approving): the service keeps trying
+	enrollAccepted
+	enrollRefused // the server said no on purpose
+)
 
 // reportEnrollment waits for the server to ACCEPT this computer (a heartbeat answered after the install began) and says plainly what
 // happened. Having an identity on disk proves nothing: an identity kept from an earlier installation exists even when the server
 // has forgotten it, which is exactly the case this check must not paper over.
-func reportEnrollment(st *store.Store, stateDir string, stdout io.Writer, wait time.Duration) {
+func reportEnrollment(st *store.Store, stateDir string, stdout io.Writer, wait time.Duration) enrollOutcome {
 	began := time.Now().Add(-2 * time.Second)
 	deadline := time.Now().Add(wait)
 	for time.Now().Before(deadline) {
@@ -159,7 +228,11 @@ func reportEnrollment(st *store.Store, stateDir string, stdout io.Writer, wait t
 		if err == nil && state.Revoked {
 			fmt.Fprintln(stdout, "Este equipamento foi REVOGADO no painel e não se comunica mais. Para instalar de novo, remova a identidade antiga e use um link novo:")
 			fmt.Fprintln(stdout, "  .\\fpagent.exe uninstall -purge")
-			return
+			return enrollAccepted
+		}
+		if err == nil && state.EnrollError != "" {
+			fmt.Fprintln(stdout, "O servidor RECUSOU o cadastro deste equipamento: o código ou convite é inválido, expirou ou já foi usado (ou a janela de inscrição está fechada).")
+			return enrollRefused
 		}
 		if err == nil && state.ServerState != "" {
 			if at, perr := time.Parse(time.RFC3339, state.LastHeartbeat); perr == nil && at.After(began) {
@@ -172,7 +245,7 @@ func reportEnrollment(st *store.Store, stateDir string, stdout io.Writer, wait t
 				default:
 					fmt.Fprintf(stdout, "Registrado no servidor (agente %s). Ele aparece em Monitoramento > Agentes, em Aguardando aprovação.\n", id.AgentID)
 				}
-				return
+				return enrollAccepted
 			}
 		}
 		time.Sleep(2 * time.Second)
@@ -184,6 +257,7 @@ func reportEnrollment(st *store.Store, stateDir string, stdout io.Writer, wait t
 	}
 	fmt.Fprintf(stdout, "Log completo: %s\n", logPath(stateDir))
 	fmt.Fprintln(stdout, "Se o equipamento foi removido do painel antes, o agente tenta se registrar de novo sozinho com o link informado; se isso não resolver, rode uninstall -purge e instale com um link novo.")
+	return enrollWaiting
 }
 
 func tailLines(path string, n int) []string {
@@ -241,10 +315,11 @@ func cmdUninstall(args []string, stdout io.Writer) error {
 	if err := s.Delete(); err != nil {
 		return fmt.Errorf("removendo o serviço: %w", err)
 	}
-	_ = os.RemoveAll(installDir())
+	removeAllRetry(installDir())
 	if *purge {
-		if err := os.RemoveAll(*dir); err != nil {
-			return err
+		removeAllRetry(*dir)
+		if _, err := os.Stat(*dir); err == nil {
+			return fmt.Errorf("não foi possível apagar %s (arquivo em uso?)", *dir)
 		}
 		fmt.Fprintln(stdout, "Serviço removido; identidade, configuração e logs apagados.")
 	} else {

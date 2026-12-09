@@ -59,6 +59,28 @@ func (a *Agent) api() *client.Client {
 	return a.Client
 }
 
+// noteEnrollRefusal records WHY the server said no, when it said no on purpose (403: invite invalid, expired, used or window closed), so the
+// installer can tell the person at once instead of leaving a service that retries forever. Network errors are not refusals.
+func (a *Agent) noteEnrollRefusal(err error) {
+	var apiErr *client.APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != 403 {
+		return
+	}
+	st, _ := a.Store.LoadState()
+	st.EnrollError = apiErr.Code
+	if st.EnrollError == "" {
+		st.EnrollError = "refused"
+	}
+	_ = a.Store.SaveState(st)
+}
+
+func (a *Agent) clearEnrollRefusal() {
+	if st, err := a.Store.LoadState(); err == nil && st.EnrollError != "" {
+		st.EnrollError = ""
+		_ = a.Store.SaveState(st)
+	}
+}
+
 // ensureIdentity returns the identity, enrolling the first time. The key is saved BEFORE enrolling, so a crash in between
 // retries with the same key (the server answers the same agent) instead of burning another invite.
 func (a *Agent) ensureIdentity(ctx context.Context) (store.Identity, ed25519.PrivateKey, error) {
@@ -94,8 +116,10 @@ func (a *Agent) ensureIdentity(ctx context.Context) (store.Identity, ed25519.Pri
 	cfg, _ := a.Store.LoadConfig()
 	res, err := a.api().Enroll(ctx, client.EnrollRequest{Invite: cfg.Invite, PublicKey: id.PublicKey, Hostname: sysinfo.Hostname(), OS: sysinfo.OSName, OSVersion: sysinfo.OSVersion(), AgentVersion: a.Version})
 	if err != nil {
+		a.noteEnrollRefusal(err)
 		return id, nil, fmt.Errorf("enrolling: %w", err)
 	}
+	a.clearEnrollRefusal()
 	if res.Instance.InstanceID != id.InstanceID || res.Instance.PublicKey != id.InstanceKey {
 		return id, nil, errors.New("the installation changed during enrolment; refusing")
 	}
@@ -142,6 +166,7 @@ func (a *Agent) Step(ctx context.Context) (time.Duration, error) {
 	if err != nil {
 		return 0, err
 	}
+	st.EnrollError = "" // enrolled: this cycle saves its own copy of the state, which must not bring an old refusal back
 	if err := a.checkInstance(ctx, id); err != nil {
 		return 0, err
 	}

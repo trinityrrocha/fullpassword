@@ -34,7 +34,8 @@ Uso:
   fpagent version
 
 Somente Windows (como administrador):
-  fpagent install -server https://monitor.exemplo.com [-invite fpmi_...]   instala e inicia o serviço
+  fpagent install -code monitor.exemplo.com/XXXX-XXXX-XXXX                  instala e inicia o serviço (código de Adicionar agente)
+  fpagent install -server https://monitor.exemplo.com [-invite fpmi_...]   o mesmo, com servidor e convite separados
   fpagent uninstall [-purge]                                                remove o serviço (-purge apaga identidade e logs)
   fpagent start | stop                                                      inicia ou para o serviço
 `
@@ -82,15 +83,32 @@ func realMain(args []string, stdout, stderr io.Writer) int {
 }
 
 type commonFlags struct {
-	stateDir, server, invite string
-	allowHTTPLoopback        bool
+	stateDir, server, invite, code string
+	allowHTTPLoopback              bool
 }
 
 func (c *commonFlags) register(fs *flag.FlagSet) {
 	fs.StringVar(&c.stateDir, "state-dir", defaultStateDir(), "pasta de identidade, estado e logs")
 	fs.StringVar(&c.server, "server", "", "endereço do servidor (https://...)")
 	fs.StringVar(&c.invite, "invite", "", "convite de uso único (opcional se a janela de inscrição estiver aberta)")
+	fs.StringVar(&c.code, "code", "", "código de instalação no formato servidor/XXXX-XXXX-XXXX (substitui -server e -invite)")
 	fs.BoolVar(&c.allowHTTPLoopback, "allow-http-loopback", false, "aceita http apenas em 127.0.0.1/localhost (testes)")
+}
+
+// resolveCode turns -code ("pw.example.com/ABCD-EFGH-JKMN") into the server and the one-use invite. It replaces both flags, so mixing is an error.
+func (c *commonFlags) resolveCode() error {
+	if c.code == "" {
+		return nil
+	}
+	if c.server != "" || c.invite != "" {
+		return errors.New("use -code sozinho: ele já contém o servidor e o convite")
+	}
+	server, code, err := store.ParseInstallCode(c.code, c.allowHTTPLoopback)
+	if err != nil {
+		return err
+	}
+	c.server, c.invite = server, code
+	return nil
 }
 
 func openStore(dir string) (*store.Store, error) {
@@ -128,6 +146,9 @@ func cmdRun(args []string, stderr io.Writer) error {
 	c.register(fs)
 	cycles := fs.Int("cycles", 0, "para depois de N ciclos ou no primeiro erro (diagnóstico e testes)")
 	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if err := c.resolveCode(); err != nil {
 		return err
 	}
 	st, err := openStore(c.stateDir)

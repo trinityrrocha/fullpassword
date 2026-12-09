@@ -282,6 +282,34 @@ func TestRefusesAnotherInstallationBehindTheSameAddress(t *testing.T) {
 	}
 }
 
+// A refusal on purpose (403: invite invalid, expired, used) is recorded in the state so an installer can tell the person at once; a network
+// failure is not a refusal, and a later success clears the record.
+func TestRecordsADefinitiveEnrolmentRefusalAndClearsItOnSuccess(t *testing.T) {
+	f := newFake(t)
+	a, st := setup(t, f)
+	refuse := true
+	f.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/monitor/agent/enroll" && refuse {
+			writeJSON(w, 403, map[string]any{"code": "MONITOR_ENROLL_DENIED", "error": "negado"})
+			return
+		}
+		f.handle(w, r)
+	})
+	if _, err := a.Step(context.Background()); err == nil {
+		t.Fatal("expected the enrolment to fail")
+	}
+	if state, _ := st.LoadState(); state.EnrollError != "MONITOR_ENROLL_DENIED" {
+		t.Fatalf("the refusal must be recorded, got %q", state.EnrollError)
+	}
+	refuse = false
+	if err := newAgent(t, st, f).Run(context.Background(), 1); err != nil {
+		t.Fatal(err)
+	}
+	if state, _ := st.LoadState(); state.EnrollError != "" {
+		t.Fatalf("a successful enrolment must clear the refusal, got %q", state.EnrollError)
+	}
+}
+
 func TestRetriesEnrolmentWithTheSameKeyAfterACrash(t *testing.T) {
 	f := newFake(t)
 	a, st := setup(t, f)

@@ -33,6 +33,7 @@ jobs:
           $env:CGO_ENABLED = '0'
           Push-Location agent
           go build -trimpath -ldflags "-X main.version=0.0.1+selftest" -o "$work\fpagent.exe" ./cmd/fpagent
+          go build -trimpath -o "$work\fakeserver.exe" ./packaging/windows/selftest/fakeserver
           Pop-Location
           ./agent/packaging/windows/Build-AgentMsi.ps1 -AgentExe "$work\fpagent.exe" -Version 0.0.1 -Output "$work\agent-0.0.1.msi"
           ./agent/packaging/windows/Build-AgentMsi.ps1 -AgentExe "$work\fpagent.exe" -Version 0.0.2 -Output "$work\agent-0.0.2.msi"
@@ -85,8 +86,130 @@ jobs:
           if ($code -ne 0) { throw "purge failed (exit $code)" }
           if (& $svc) { throw 'the service is still registered after PURGE' }
           if (Test-Path $state) { throw 'PURGE=1 left the state folder behind' }
+          if (Test-Path (Join-Path $env:ProgramFiles 'FullPassword\Agent')) { throw 'the uninstall left the program folder behind' }
           if ($leaked) { throw 'the invite leaked into the installer log (see the LEAK lines above)' }
           Write-Host 'MSI lifecycle OK'
+      - name: Installer window (static checks of the code dialog)
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # The dialog cannot be SEEN in CI, but its wiring can be proven from the MSI tables: it exists, it edits INSTALLCODE, it comes before the
+          # licence window and it only shows when no code, server or saved configuration exists.
+          $installer = New-Object -ComObject WindowsInstaller.Installer
+          $db = $installer.OpenDatabase("$env:WORK\agent-0.0.1.msi", 0)
+          # Each row comes back as one string "col1|col2|..." (a plain list of strings: no nested arrays to unroll by accident).
+          function Rows([string]$sql, [int]$cols) {
+            $view = $db.OpenView($sql)
+            [void]$view.Execute()
+            $list = New-Object System.Collections.Generic.List[string]
+            while ($true) {
+              $rec = $view.Fetch()
+              if ($null -eq $rec) { break }
+              $parts = @()
+              for ($k = 1; $k -le $cols; $k++) { $parts += [string]$rec.StringData($k) }
+              $list.Add($parts -join '|')
+            }
+            [void]$view.Close()
+            Write-Host "  [$sql] -> $($list.Count) row(s)"
+            foreach ($line in $list) { Write-Host "    $line" }
+            return $list
+          }
+          $seq = @(Rows "SELECT * FROM InstallUISequence" 3)
+          $codeRow = @($seq | Where-Object { $_.StartsWith('CodeDlg|') })
+          $eulaRow = @($seq | Where-Object { $_.StartsWith('WelcomeEulaDlg|') })
+          if ($codeRow.Count -ne 1) { throw 'CodeDlg is not (exactly once) in InstallUISequence' }
+          if ($eulaRow.Count -ne 1) { throw 'WelcomeEulaDlg is not in InstallUISequence' }
+          $code = $codeRow[0].Split('|'); $eula = $eulaRow[0].Split('|')
+          if ([int]$code[2] -ge [int]$eula[2]) { throw "the code window ($($code[2])) must come before the licence window ($($eula[2]))" }
+          foreach ($needle in 'NOT Installed', 'NOT INSTALLCODE', 'NOT SERVER', 'NOT SAVEDCONFIG') { if ($code[1] -notmatch [regex]::Escape($needle)) { throw "CodeDlg condition lacks '$needle': $($code[1])" } }
+          $controls = @(Rows "SELECT * FROM Control WHERE Dialog_='CodeDlg'" 9)
+          if (-not ($controls | Where-Object { $_.StartsWith('CodeDlg|CodeEdit|Edit|') -and $_.EndsWith('|INSTALLCODE') })) { throw 'CodeEdit does not edit INSTALLCODE' }
+          $events = @(Rows "SELECT * FROM ControlEvent WHERE Dialog_='CodeDlg'" 4)
+          if (-not ($events | Where-Object { $_.StartsWith('CodeDlg|Next|EndDialog|Return') })) { throw 'the Next button does not end the dialog' }
+          Write-Host "CodeDlg at $($code[2]) before WelcomeEulaDlg at $($eula[2])"
+      - name: MSI with an installation code (code reaches the server, refusal changes nothing, no code in the log)
+        timeout-minutes: 12
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cert = Join-Path $env:WORK 'fake.pem'
+          $got = Join-Path $env:WORK 'invite.txt'
+          $state = Join-Path $env:ProgramData 'FullPassword\Agent'
+          $setup = Join-Path $env:ProgramFiles 'FullPassword\Agent Setup'
+          $prog = Join-Path $env:ProgramFiles 'FullPassword\Agent'
+          $svc = { Get-Service FullPasswordAgent -ErrorAction SilentlyContinue }
+          $script:fake = $null
+          $script:trusted = $null
+          function Start-Fake([string]$mode) {
+            Remove-Item $got, $cert -ErrorAction SilentlyContinue
+            # Every start of the fake server makes a NEW certificate: forget the old one and trust the new one.
+            if ($script:trusted) { Remove-Item "Cert:\LocalMachine\Root\$($script:trusted.Thumbprint)" -ErrorAction SilentlyContinue; $script:trusted = $null }
+            if ($script:fake) { Stop-Process -Id $script:fake.Id -Force -ErrorAction SilentlyContinue; $script:fake.WaitForExit(5000) | Out-Null }
+            $script:fake = Start-Process "$env:WORK\fakeserver.exe" -ArgumentList @('-mode', $mode, '-cert', "`"$cert`"", '-invite-out', "`"$got`"") -PassThru -WindowStyle Hidden
+            for ($i = 0; $i -lt 50 -and -not (Test-Path $cert); $i++) { Start-Sleep -Milliseconds 200 }
+            if (-not (Test-Path $cert)) { throw 'the fake server did not start' }
+            if (-not $script:trusted) { $script:trusted = Import-Certificate -FilePath $cert -CertStoreLocation Cert:\LocalMachine\Root }
+            for ($i = 0; $i -lt 50; $i++) { try { $c = New-Object Net.Sockets.TcpClient; $c.Connect('127.0.0.1', 8443); $c.Close(); return } catch { Start-Sleep -Milliseconds 200 } }
+            throw 'the fake server does not answer'
+          }
+          function Run-Msi([string[]]$arguments, [string]$log) {
+            $p = Start-Process msiexec.exe -ArgumentList ($arguments + @('/qn', '/l*v', "`"$log`"")) -PassThru
+            if (-not $p.WaitForExit(240000)) { $p.Kill(); throw 'msiexec did not finish in 4 minutes' }
+            return $p.ExitCode
+          }
+          function Assert-Untouched([string]$why) {
+            if (& $svc) { throw "$why : a service was left behind" }
+            foreach ($d in $setup, $prog, $state) { if (Test-Path $d) { throw "$why : $d was left behind" } }
+          }
+          try {
+            # 0. The same refusal straight from the program (what the MSI runs), so its message and its clean-up can be read here.
+            Start-Fake 'refuse'
+            $out = & "$env:WORK\fpagent.exe" install -code '127.0.0.1:8443/abcd-efgh-jkmn' 2>&1 | Out-String
+            Write-Host $out
+            if ($LASTEXITCODE -eq 0) { throw 'fpagent install -code succeeded although the server refused the code' }
+            if ($out -notmatch 'RECUSOU') { throw 'the program did not report the refusal' }
+            Assert-Untouched 'after a refused code (direct run)'
+            $global:LASTEXITCODE = 0 # the refusal above was EXPECTED: it must not become the exit code of this step
+
+            # 1. The server REFUSES the code: the MSI fails and the computer is left exactly as it was. The code is typed in lower case, with spaces.
+            Start-Fake 'refuse'
+            $code = Run-Msi @('/i', "`"$env:WORK\agent-0.0.1.msi`"", 'INSTALLCODE="127.0.0.1:8443/abcd-efgh-jkmn"') "$env:WORK\refused.log"
+            if ($code -eq 0) { throw 'the installer succeeded although the server refused the code' }
+            Write-Host "refused install exit code: $code"
+            Assert-Untouched 'after a refused code'
+            if ((Get-Content $got -Raw).Trim() -ne 'ABCD-EFGH-JKMN') { throw "the server received '$(Get-Content $got -Raw)' instead of the normalised code" }
+
+            # 2. A code that is not even a code never leaves the computer.
+            Remove-Item $got -ErrorAction SilentlyContinue
+            $code = Run-Msi @('/i', "`"$env:WORK\agent-0.0.1.msi`"", 'INSTALLCODE="127.0.0.1:8443/not-a-code"') "$env:WORK\badformat.log"
+            if ($code -eq 0) { throw 'the installer accepted a malformed code' }
+            Assert-Untouched 'after a malformed code'
+            if (Test-Path $got) { throw 'a malformed code reached the server' }
+
+            # 3. The server ACCEPTS: installed, service running, and the code is in no log.
+            Start-Fake 'accept'
+            $code = Run-Msi @('/i', "`"$env:WORK\agent-0.0.1.msi`"", 'INSTALLCODE="127.0.0.1:8443/ABCD-EFGH-JKMN"') "$env:WORK\accepted.log"
+            if ($code -ne 0) { Get-Content "$env:WORK\accepted.log" -Tail 60 | Write-Host; throw "install with a code failed (exit $code)" }
+            if ((& $svc).Status -ne 'Running') { throw 'the service is not running after the install with a code' }
+            if (-not (Test-Path (Join-Path $state 'config.json'))) { throw 'no configuration was saved' }
+            if ((Get-Content $got -Raw).Trim() -ne 'ABCD-EFGH-JKMN') { throw 'the accepted install did not send the normalised code' }
+            # Known limit, documented: when the installer FAILS, Windows Installer's own error 1722 prints the command of the failed action, which holds the
+            # code the person typed (a code the server just refused is dead; any other failure leaves it live). So only the SUCCESSFUL log is held to "no code".
+            foreach ($log in 'accepted.log') {
+              $leaks = @(Select-String -Path "$env:WORK\$log" -Pattern 'ABCD-EFGH-JKMN', 'abcd-efgh-jkmn' -SimpleMatch)
+              if ($leaks.Count -gt 0) { $leaks | Select-Object -First 8 | ForEach-Object { Write-Host ('LEAK {0} line {1}: {2}' -f $log, $_.LineNumber, $_.Line.Trim()) }; throw "the installation code appears in $log" }
+            }
+
+            # 4. Uninstall with PURGE leaves nothing.
+            $code = Run-Msi @('/x', "`"$env:WORK\agent-0.0.1.msi`"", 'PURGE=1') "$env:WORK\codepurge.log"
+            if ($code -ne 0) { throw "uninstall failed (exit $code)" }
+            Assert-Untouched 'after uninstall with PURGE'
+            Write-Host 'MSI installation code OK'
+          } finally {
+            if ($script:fake) { Stop-Process -Id $script:fake.Id -Force -ErrorAction SilentlyContinue }
+            if ($script:trusted) { Remove-Item "Cert:\LocalMachine\Root\$($script:trusted.Thumbprint)" -ErrorAction SilentlyContinue }
+          }
       - name: Signing pipeline with a throwaway certificate (sign, verify, tamper, wrong certificate, extraction)
         timeout-minutes: 12
         shell: pwsh
