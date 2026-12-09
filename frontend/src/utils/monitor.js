@@ -35,6 +35,8 @@ export const CODE_VALIDITY = [
   { minutes: 60, label: '1 hora' }, { minutes: 1440, label: '1 dia' }, { minutes: 10080, label: '7 dias' }, { minutes: 43200, label: '30 dias' }
 ];
 export const installLink = (token) => `${window.location.origin}/instalar-agente#${token}`;
+// What the person types into the installer: the server (no scheme: the panel only ever speaks HTTPS) and the one-use code, as ONE string.
+export const installCodeString = (server, code) => `${String(server || window.location.origin).replace(/^https:\/\//i, '').replace(/\/+$/, '')}/${code}`;
 export const installCommand = (token, origin = window.location.origin) => `.\\fpagent.exe install -server ${origin} -invite ${token}`;
 
 // ---- telemetry display helpers -------------------------------------------------------------------------------------------------

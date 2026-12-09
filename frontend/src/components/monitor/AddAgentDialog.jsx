@@ -3,7 +3,9 @@ import FormDialog from '../FormDialog';
 import CopyRow from './CopyRow';
 import { createMonitorInstallCode } from '../../services/monitorService';
 import { describeError, formatDateTime } from '../../utils/spfbl';
-import { CODE_VALIDITY, installCommand } from '../../utils/monitor';
+import { CODE_VALIDITY, installCodeString } from '../../utils/monitor';
+import { InstallerButton, InstallerDetails } from './InstallerDownload';
+import { useInstaller } from './useInstaller';
 import { fieldClass, primaryButton, secondaryButton } from './ui';
 
 // "Adicionar agente": company + agent name -> a one-use installation code. The machine that installs with it arrives approved, in that
@@ -16,6 +18,7 @@ export default function AddAgentDialog({ companies, onClose, onDone }) {
   const [created, setCreated] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const installer = useInstaller();
   const company = companies.find((c) => c.id === companyId);
   const submit = async (event) => {
     event.preventDefault();
@@ -33,8 +36,17 @@ export default function AddAgentDialog({ companies, onClose, onDone }) {
       <FormDialog title="Código de instalação gerado" description="Copie agora. O código não será exibido novamente." onClose={onClose} guardChanges={false}
         footer={<button type="button" className={primaryButton} onClick={onClose}>Já copiei</button>}>
         <div role="status" className="space-y-3 rounded-md border border-amber-300 bg-amber-50 p-3 text-amber-950">
-          <CopyRow label="Código de instalação (uso único)" value={created.code} testId="install-code" large />
-          <CopyRow label="Comando de instalação (PowerShell como administrador)" value={installCommand(created.code)} testId="install-command" />
+          <CopyRow label="Código de instalação (uso único)" value={installCodeString(created.server, created.code)} testId="install-code" large />
+          <div className="space-y-2" data-testid="install-steps">
+            <p className="text-sm font-medium">Como instalar no equipamento</p>
+            <ol className="list-decimal space-y-1 pl-5 text-sm">
+              <li>Baixe o instalador (MSI) e copie-o para o computador do cliente.</li>
+              <li>Execute o arquivo com duplo clique, como administrador.</li>
+              <li>Na primeira janela, cole o código acima e avance até concluir.</li>
+            </ol>
+            <InstallerButton info={installer} />
+            <InstallerDetails info={installer} />
+          </div>
           <p className="text-sm">
             Vale para <strong>um único equipamento</strong> e expira em {formatDateTime(created.expires_at)}. O agente que se instalar com ele entra na empresa <strong>{company?.name || 'escolhida'}</strong>,
             com o nome <strong>{created.agent_name}</strong>, já aprovado. Para outro equipamento, gere outro código.

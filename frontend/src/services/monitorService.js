@@ -15,6 +15,7 @@ export const setMonitorAgentOverrides = async (id, overrides) => (await api.put(
 export const removeMonitorAgent = async (id) => (await api.delete(`/monitor/agents/${enc(id)}`)).data;
 export const bulkMonitorProfile = async (payload) => (await api.post('/monitor/agents/bulk-profile', payload)).data;
 export const listMonitorInvites = async () => (await api.get('/monitor/invites')).data.invites || [];
+export const getMonitorInstaller = async () => (await api.get('/monitor/installer')).data;
 export const createMonitorInstallCode = async (payload) => (await api.post('/monitor/agent-codes', payload)).data;
 export const createMonitorInvite = async (payload) => (await api.post('/monitor/invites', payload)).data;
 export const revokeMonitorInvite = async (id) => (await api.delete(`/monitor/invites/${enc(id)}`)).data;

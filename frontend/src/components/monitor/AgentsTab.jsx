@@ -6,12 +6,15 @@ import ApproveDialog from './ApproveDialog';
 import AgentDetail from './AgentDetail';
 import BulkProfileDialog from './BulkProfileDialog';
 import AddAgentDialog from './AddAgentDialog';
+import { InstallerButton } from './InstallerDownload';
+import { useInstaller } from './useInstaller';
 import { listMonitorAgents } from '../../services/monitorService';
 import { AGENT_FILTERS } from '../../utils/monitor';
 import { describeError, formatDateTime } from '../../utils/spfbl';
 import { fieldClass, primaryButton, secondaryButton } from './ui';
 
 export default function AgentsTab({ companies, profiles, refreshKey, onChanged }) {
+  const installer = useInstaller();
   const [filter, setFilter] = useState('all');
   const [search, setSearch] = useState('');
   const [query, setQuery] = useState('');
@@ -60,7 +63,8 @@ export default function AgentsTab({ companies, profiles, refreshKey, onChanged }
           <Search className="pointer-events-none absolute left-2.5 top-3 h-4 w-4 text-slate-400" aria-hidden="true" />
           <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} maxLength={100} autoComplete="off" placeholder="Buscar por nome, hostname, empresa, unidade ou IP" aria-label="Buscar equipamentos" className={`${fieldClass} w-full pl-8`} />
         </div>
-        <button type="button" className={`${primaryButton} ml-auto`} onClick={() => setAdding(true)}>Adicionar agente</button>
+        <span className="ml-auto"><InstallerButton info={installer} className={secondaryButton} /></span>
+        <button type="button" className={primaryButton} onClick={() => setAdding(true)}>Adicionar agente</button>
         {selected.length > 0 && <button type="button" className={secondaryButton} onClick={() => setBulk(true)}>Alterar perfil de {selected.length} selecionado(s)</button>}
       </div>
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}

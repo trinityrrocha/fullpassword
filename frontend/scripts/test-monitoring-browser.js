@@ -96,6 +96,7 @@ try {
     }
     match = p.match(/^\/agents\/([^/]+)$/);
     if (match && m === 'GET') { const a = agents.find((x) => x.id === match[1]); return json({ ...a, overrides: {}, effective_config: a.state === 'approved' ? { ping_interval: 10 } : null, events: [{ id: 1, kind: 'enrolled', created_at: new Date().toISOString() }] }); }
+    if (p === '/installer' && m === 'GET') return json({ state: 'available', checkedAt: new Date().toISOString(), installer: { version: '1.2.3', tag: 'agent-v1.2.3', name: 'FullPassword-Agent-1.2.3.msi', url: 'https://github.com/trinityrrocha/fullpassword/releases/download/agent-v1.2.3/FullPassword-Agent-1.2.3.msi', size: 4194304, sha256: 'a'.repeat(64), published_at: new Date().toISOString(), self_signed: true } });
     if (p === '/agent-codes' && m === 'POST') return json({ id: uid(710), code: 'ABCD-EFGH-JKMN', agent_name: body.name, expires_at: new Date(Date.now() + body.ttl_minutes * 60000).toISOString(), server: 'https://pw.example.com' }, 201);
     if (p === '/invites' && m === 'GET') return json({ invites });
     if (p === '/invites' && m === 'POST') { invites = [{ id: uid(700), label: null, company_name: companies.find((c) => c.id === body.company_id).name, unit: body.unit, max_uses: body.max_uses, uses: 0, auto_approve: body.auto_approve, expires_at: new Date(Date.now() + 3600e3).toISOString(), status: 'active' }]; return json({ id: uid(700), token: 'fpmi_SYNTHETIC_TOKEN_ONCE', expires_at: invites[0].expires_at }, 201); }
@@ -181,6 +182,9 @@ try {
 
   // Add agent: company + name -> a one-use installation code, shown once, with the command for this installation
   await page.getByRole('tab', { name: 'Agentes' }).click();
+  const headerDownload = page.getByTestId('installer-download');
+  await headerDownload.waitFor();
+  assert.match(await headerDownload.textContent(), /Baixar instalador \(v1\.2\.3\)/, 'the installer is always one click away on the Agents tab');
   await page.getByRole('button', { name: 'Adicionar agente' }).click();
   await dialog.getByRole('button', { name: 'Gerar código' }).click(); await dialog.getByText('Escolha a empresa do agente.').waitFor();
   await dialog.getByLabel('Empresa').selectOption({ label: 'Empresa Alfa' });
@@ -191,8 +195,15 @@ try {
   await dialog.getByRole('button', { name: 'Gerar código' }).click();
   await dialog.getByTestId('install-code').waitFor();
   assert.deepEqual(calls.find((c) => c.path === '/api/monitor/agent-codes').body, { company_id: uid(900), name: 'Caixa 1 - Matriz', unit: null, ttl_minutes: 1440 });
-  assert.equal(await dialog.getByTestId('install-code').textContent(), 'ABCD-EFGH-JKMN');
-  assert.equal(await dialog.getByTestId('install-command').textContent(), `.\\fpagent.exe install -server ${origin} -invite ABCD-EFGH-JKMN`);
+  assert.equal(await dialog.getByTestId('install-code').textContent(), 'pw.example.com/ABCD-EFGH-JKMN', 'one string: server and code');
+  assert.equal(await dialog.getByTestId('install-command').count(), 0, 'no PowerShell command for an installation code');
+  assert.equal(await dialog.getByText(/PowerShell/).count(), 0, 'the dialog does not mention PowerShell');
+  await dialog.getByText(/Execute o arquivo com duplo clique/).waitFor();
+  const download = dialog.getByTestId('installer-download');
+  await download.waitFor();
+  assert.equal(await download.getAttribute('href'), 'https://github.com/trinityrrocha/fullpassword/releases/download/agent-v1.2.3/FullPassword-Agent-1.2.3.msi');
+  assert.match(await dialog.getByTestId('installer-details').textContent(), new RegExp(`${'a'.repeat(64)}`));
+  await dialog.getByText(/Editor desconhecido/).waitFor();
   await dialog.getByText(/um único equipamento/).waitFor(); await dialog.getByText('Empresa Alfa').first().waitFor();
   await dialog.getByRole('button', { name: 'Já copiei' }).click(); await dialog.waitFor({ state: 'detached' });
   assert.equal(await page.getByText('ABCD-EFGH-JKMN').count(), 0, 'the code does not stay on the page after it is closed');
