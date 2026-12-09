@@ -18,7 +18,7 @@ export default function AddAgentDialog({ companies, onClose, onDone }) {
   const [created, setCreated] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const installer = useInstaller();
+  const [installer] = useInstaller();
   const company = companies.find((c) => c.id === companyId);
   const submit = async (event) => {
     event.preventDefault();

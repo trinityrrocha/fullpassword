@@ -45,7 +45,7 @@ async function run() {
   await fresh.close();
   await pg.exec(read('database/migrations/49_monitor_agents.sql')); // idempotent: init.sql already created everything
   await pg.exec(read('database/migrations/49_monitor_agents.sql'));
-  for (const file of ['50_monitor_companies.sql', '52_monitor_remote_access.sql', '55_monitor_install_codes.sql']) { await pg.exec(read(`database/migrations/${file}`)); await pg.exec(read(`database/migrations/${file}`)); } // later migrations also run twice on top of init.sql
+  for (const file of ['50_monitor_companies.sql', '52_monitor_remote_access.sql', '55_monitor_install_codes.sql', '56_monitor_installers.sql']) { await pg.exec(read(`database/migrations/${file}`)); await pg.exec(read(`database/migrations/${file}`)); } // later migrations also run twice on top of init.sql
   await pg.query(`INSERT INTO users(id,name,email,hash_senha_login,wrapped_key,crypto_salt,role,is_super_admin,is_active) VALUES ($1,'Admin','admin@example.invalid','H','W','S','admin',true,true)`, [ADMIN]);
   await pg.query("INSERT INTO monitor_companies (id, name, responsible) VALUES ($1, 'Empresa A', 'Ana'), ($2, 'Empresa B', 'Bruno')", [COMPANY_A, COMPANY_B]);
   let clock = Date.UTC(2026, 11, 7, 12, 0, 0);

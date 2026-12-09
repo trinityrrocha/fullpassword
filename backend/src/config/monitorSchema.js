@@ -126,7 +126,19 @@ const MONITOR_STATEMENTS = [
   `ALTER TABLE monitor_agents ADD COLUMN IF NOT EXISTS remote_id VARCHAR(64)`,
   `ALTER TABLE monitor_settings ADD COLUMN IF NOT EXISTS remote_url_template VARCHAR(300)`,
   // Migration 55: installation code (one-use invite that also names the agent). After the table it extends.
-  `ALTER TABLE monitor_enrollment_invites ADD COLUMN IF NOT EXISTS agent_name VARCHAR(120)`
+  `ALTER TABLE monitor_enrollment_invites ADD COLUMN IF NOT EXISTS agent_name VARCHAR(120)`,
+  // Migration 56: installers (MSI) uploaded in the panel.
+  `CREATE TABLE IF NOT EXISTS monitor_installers (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    version VARCHAR(16) NOT NULL UNIQUE,
+    file_name VARCHAR(120) NOT NULL,
+    size_bytes INTEGER NOT NULL CHECK (size_bytes > 0),
+    sha256 CHAR(64) NOT NULL,
+    signature_marker BOOLEAN NOT NULL DEFAULT FALSE,
+    content BYTEA NOT NULL,
+    uploaded_by UUID REFERENCES users(id) ON DELETE SET NULL,
+    uploaded_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+)`
 ];
 
 const ensureMonitorSchema = async (queryable) => {
