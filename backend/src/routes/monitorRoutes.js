@@ -41,6 +41,7 @@ const createAdminRouter = ({ guards = [verifyToken, requireModuleEnabled('monito
 
   router.get('/invites', controller.listInvites);
   router.post('/invites', controller.createInvite);
+  router.post('/agent-codes', controller.createInstallCode);
   router.delete('/invites/:id', uuidParam, controller.revokeInvite);
   router.get('/window', controller.getWindow);
   router.post('/window', controller.openWindow);

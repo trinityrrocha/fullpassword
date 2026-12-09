@@ -1,21 +1,10 @@
 import { useState } from 'react';
 import FormDialog from '../FormDialog';
+import CopyRow from './CopyRow';
 import { createMonitorInvite } from '../../services/monitorService';
 import { describeError } from '../../utils/spfbl';
 import { installCommand, installLink } from '../../utils/monitor';
 import { fieldClass, primaryButton, secondaryButton } from './ui';
-
-function CopyRow({ label, value, testId }) {
-  const [copied, setCopied] = useState(false);
-  const copy = async () => { try { await navigator.clipboard.writeText(value); setCopied(true); } catch { setCopied(false); } };
-  return (
-    <div>
-      <p className="text-sm font-medium">{label}</p>
-      <code data-testid={testId} className="mt-1 block break-all rounded bg-white p-2 text-xs text-slate-900">{value}</code>
-      <button type="button" className={`${secondaryButton} mt-1`} onClick={copy}>{copied ? 'Copiado' : 'Copiar'}</button>
-    </div>
-  );
-}
 
 // Creates a shareable install link bound to a company (and optionally unit and profile). The link is shown once.
 export default function LinkDialog({ company, companies, profiles, onClose, onDone }) {

@@ -50,6 +50,8 @@ module.exports = {
   removeCompany: action('monitor_company_removed', (req, s) => s.removeCompany(req.params.id), { meta: (req) => ({ company: req.params.id }) }),
   listInvites: action(null, async (_req, s) => ({ invites: await s.listInvites() })),
   createInvite: action('monitor_invite_created', (req, s) => s.createInvite(req.body, req.user.id), { status: 201, meta: (req, result) => ({ invite: result?.id || null, company: req.body?.company_id || null, max_uses: req.body?.max_uses ?? 1, auto_approve: req.body?.auto_approve === true }) }),
+  // The install string is built from the configured address of this installation, never from the request.
+  createInstallCode: action('monitor_install_code_created', async (req, s) => ({ ...(await s.createInstallCode(req.body, req.user.id)), server: process.env.APP_ORIGIN || null }), { status: 201, meta: (req, result) => ({ invite: result?.id || null, company: req.body?.company_id || null }) }),
   revokeInvite: action('monitor_invite_revoked', (req, s) => s.revokeInvite(req.params.id), { meta: (req) => ({ invite: req.params.id }) }),
   getWindow: action(null, (_req, s) => s.windowStatus()),
   openWindow: action('monitor_window_opened', (req, s) => s.openWindow(req.body), { meta: (req) => ({ minutes: req.body?.minutes, max: req.body?.max }) }),

@@ -12,6 +12,7 @@ Object.assign(process.env, {
 });
 const read = (relativePath) => fs.readFileSync(path.join(__dirname, '../..', relativePath), 'utf8');
 const { createService, MonitorError } = require('../src/services/monitorService');
+const { ensureMonitorSchema } = require('../src/config/monitorSchema');
 const agentCrypto = require('../src/services/monitorAgentCrypto');
 const { validateSettings, effectiveSettings, DEFAULTS } = require('../src/services/monitorProfiles');
 
@@ -36,9 +37,15 @@ const makeAgent = () => {
 async function run() {
   const pg = new PGlite({ extensions: { uuid_ossp } });
   await pg.exec(read('database/init.sql'));
+  // The runtime schema helper on an EMPTY database: every statement in order, twice (a column added before its table exists breaks an upgrade).
+  const fresh = new PGlite({ extensions: { uuid_ossp } });
+  await fresh.exec('CREATE EXTENSION IF NOT EXISTS "uuid-ossp"; CREATE TABLE users (id UUID PRIMARY KEY DEFAULT uuid_generate_v4()); CREATE TABLE clients (id UUID PRIMARY KEY DEFAULT uuid_generate_v4());');
+  await ensureMonitorSchema(fresh); await ensureMonitorSchema(fresh);
+  assert.equal((await fresh.query("SELECT 1 FROM information_schema.columns WHERE table_name = 'monitor_enrollment_invites' AND column_name = 'agent_name'")).rows.length, 1);
+  await fresh.close();
   await pg.exec(read('database/migrations/49_monitor_agents.sql')); // idempotent: init.sql already created everything
   await pg.exec(read('database/migrations/49_monitor_agents.sql'));
-  for (const file of ['50_monitor_companies.sql', '52_monitor_remote_access.sql']) { await pg.exec(read(`database/migrations/${file}`)); await pg.exec(read(`database/migrations/${file}`)); } // later migrations also run twice on top of init.sql
+  for (const file of ['50_monitor_companies.sql', '52_monitor_remote_access.sql', '55_monitor_install_codes.sql']) { await pg.exec(read(`database/migrations/${file}`)); await pg.exec(read(`database/migrations/${file}`)); } // later migrations also run twice on top of init.sql
   await pg.query(`INSERT INTO users(id,name,email,hash_senha_login,wrapped_key,crypto_salt,role,is_super_admin,is_active) VALUES ($1,'Admin','admin@example.invalid','H','W','S','admin',true,true)`, [ADMIN]);
   await pg.query("INSERT INTO monitor_companies (id, name, responsible) VALUES ($1, 'Empresa A', 'Ana'), ($2, 'Empresa B', 'Bruno')", [COMPANY_A, COMPANY_B]);
   let clock = Date.UTC(2026, 11, 7, 12, 0, 0);
@@ -298,6 +305,38 @@ async function run() {
   await assert.rejects(enrolNew(shareLink.token, 'CAIXA-3'), code('MONITOR_ENROLL_DENIED', 403), 'a shareLink stops at max_uses');
   await assert.rejects(service.installInfo(shareLink.token), code('MONITOR_INVITE_INVALID', 404), 'an exhausted shareLink is not shown as valid');
   assert.equal((await service.listInvites()).find((i) => i.id === shareLink.id).status, 'used');
+
+  // --- Installation code: one machine, one company, one name; arrives approved; only its hash is kept.
+  await assert.rejects(service.createInstallCode({ company_id: created.id }, ADMIN), code('MONITOR_FIELD_REQUIRED'), 'the agent needs a name');
+  await assert.rejects(service.createInstallCode({ name: 'Caixa 4' }, ADMIN), code('MONITOR_INVITE_COMPANY'), 'and a company');
+  await assert.rejects(service.createInstallCode({ name: 'Caixa 4', company_id: id(777) }, ADMIN), code('MONITOR_COMPANY_NOT_FOUND', 404));
+  await assert.rejects(service.createInstallCode({ name: 'Caixa 4', company_id: created.id, ttl_minutes: 1 }, ADMIN), code('MONITOR_INVITE_TTL'));
+  const installCode = await service.createInstallCode({ name: 'Caixa 4 - Matriz', company_id: created.id, unit: 'Loja 1', profile_id: padrao.id }, ADMIN);
+  assert.match(installCode.code, /^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/, 'XXXX-XXXX-XXXX in the unambiguous alphabet');
+  const stored = JSON.stringify((await pg.query('SELECT * FROM monitor_enrollment_invites')).rows);
+  assert.ok(!stored.includes(installCode.code) && !stored.includes(installCode.code.replace(/-/g, '')), 'the code is stored only as a hash');
+  const codeRow = (await pg.query('SELECT max_uses, auto_approve, agent_name FROM monitor_enrollment_invites WHERE id = $1', [installCode.id])).rows[0];
+  assert.deepEqual(codeRow, { max_uses: 1, auto_approve: true, agent_name: 'Caixa 4 - Matriz' }, 'single use, approved on arrival, carries the name');
+  assert.ok(new Date(installCode.expires_at).getTime() - now() > 6.9 * 86400000, 'seven days by default');
+  // Forgiving reading: lower case, no dashes, spaces, O for 0 and I/L for 1 are the same code; other strings are not.
+  const sloppy = installCode.code.toLowerCase().replace(/-/g, ' ').replace(/0/g, 'o').replace(/1/g, 'l');
+  for (const bad of ['AAAA-AAAA-AAAA', installCode.code.slice(0, 13), `${installCode.code}X`, 'x'.repeat(60), 'ABCD EFGH IJKU']) await assert.rejects(enrolNew(bad, 'INTRUSO'), code('MONITOR_ENROLL_DENIED', 403), `refused: ${bad.slice(0, 20)}`);
+  const caixa4 = await enrolNew(sloppy, 'DESKTOP-4XYZ');
+  assert.equal(caixa4.result.state, 'approved', 'an administrator asked for exactly this machine');
+  const named = await service.getAgent(caixa4.agent.id);
+  assert.equal(named.display_name, 'Caixa 4 - Matriz'); assert.equal(named.name, 'Caixa 4 - Matriz'); assert.equal(named.hostname, 'DESKTOP-4XYZ');
+  assert.equal(named.company_id, created.id); assert.equal(named.unit, 'Loja 1'); assert.equal(named.profile_id, padrao.id);
+  await assert.rejects(enrolNew(installCode.code, 'OUTRO-PC'), code('MONITOR_ENROLL_DENIED', 403), 'a code serves a single machine');
+  const listed = (await service.listInvites()).find((i) => i.id === installCode.id);
+  assert.equal(listed.status, 'used'); assert.equal(listed.agent_name, 'Caixa 4 - Matriz');
+  assert.ok(!JSON.stringify(await service.listInvites()).includes(installCode.code), 'the list never shows a code');
+  // An expired or revoked code is refused like any invite.
+  const lateCode = await service.createInstallCode({ name: 'Caixa 5', company_id: created.id, ttl_minutes: 5 }, ADMIN);
+  await pg.query('UPDATE monitor_enrollment_invites SET expires_at = $2 WHERE id = $1', [lateCode.id, new Date(now() - 60000)]); // the service reads the test clock
+  await assert.rejects(enrolNew(lateCode.code, 'TARDE'), code('MONITOR_ENROLL_DENIED', 403), 'expired');
+  const cancelled = await service.createInstallCode({ name: 'Caixa 6', company_id: created.id }, ADMIN);
+  await service.revokeInvite(cancelled.id);
+  await assert.rejects(enrolNew(cancelled.code, 'CANCELADO'), code('MONITOR_ENROLL_DENIED', 403), 'revoked');
   assert.equal((await service.listInvites()).find((i) => i.id === shareLink.id).uses, 2);
   // Approving keeps what the shareLink decided; the Super Admin may still change it.
   let done = await service.approve(caixa1.agent.id, {}, ADMIN);

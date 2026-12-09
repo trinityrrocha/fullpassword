@@ -96,6 +96,7 @@ try {
     }
     match = p.match(/^\/agents\/([^/]+)$/);
     if (match && m === 'GET') { const a = agents.find((x) => x.id === match[1]); return json({ ...a, overrides: {}, effective_config: a.state === 'approved' ? { ping_interval: 10 } : null, events: [{ id: 1, kind: 'enrolled', created_at: new Date().toISOString() }] }); }
+    if (p === '/agent-codes' && m === 'POST') return json({ id: uid(710), code: 'ABCD-EFGH-JKMN', agent_name: body.name, expires_at: new Date(Date.now() + body.ttl_minutes * 60000).toISOString(), server: 'https://pw.example.com' }, 201);
     if (p === '/invites' && m === 'GET') return json({ invites });
     if (p === '/invites' && m === 'POST') { invites = [{ id: uid(700), label: null, company_name: companies.find((c) => c.id === body.company_id).name, unit: body.unit, max_uses: body.max_uses, uses: 0, auto_approve: body.auto_approve, expires_at: new Date(Date.now() + 3600e3).toISOString(), status: 'active' }]; return json({ id: uid(700), token: 'fpmi_SYNTHETIC_TOKEN_ONCE', expires_at: invites[0].expires_at }, 201); }
     if (p === '/remote-settings' && m === 'GET') return json({ url_template: remoteTemplate });
@@ -177,6 +178,24 @@ try {
   await page.getByRole('button', { name: 'Detalhes de PC-2' }).click();
   await dialog.getByText(/Ainda não há leituras neste período/).waitFor();
   await dialog.getByRole('button', { name: 'Fechar', exact: true }).click(); await dialog.waitFor({ state: 'detached' });
+
+  // Add agent: company + name -> a one-use installation code, shown once, with the command for this installation
+  await page.getByRole('tab', { name: 'Agentes' }).click();
+  await page.getByRole('button', { name: 'Adicionar agente' }).click();
+  await dialog.getByRole('button', { name: 'Gerar código' }).click(); await dialog.getByText('Escolha a empresa do agente.').waitFor();
+  await dialog.getByLabel('Empresa').selectOption({ label: 'Empresa Alfa' });
+  await dialog.getByRole('button', { name: 'Gerar código' }).click(); await dialog.getByText('Informe o nome do agente.').waitFor();
+  assert.equal(calls.filter((c) => c.path === '/api/monitor/agent-codes').length, 0, 'an incomplete form never reaches the server');
+  await dialog.getByLabel('Nome do agente').fill('Caixa 1 - Matriz');
+  await dialog.getByLabel('Validade do código').selectOption({ label: '1 dia' });
+  await dialog.getByRole('button', { name: 'Gerar código' }).click();
+  await dialog.getByTestId('install-code').waitFor();
+  assert.deepEqual(calls.find((c) => c.path === '/api/monitor/agent-codes').body, { company_id: uid(900), name: 'Caixa 1 - Matriz', unit: null, ttl_minutes: 1440 });
+  assert.equal(await dialog.getByTestId('install-code').textContent(), 'ABCD-EFGH-JKMN');
+  assert.equal(await dialog.getByTestId('install-command').textContent(), `.\\fpagent.exe install -server ${origin} -invite ABCD-EFGH-JKMN`);
+  await dialog.getByText(/um único equipamento/).waitFor(); await dialog.getByText('Empresa Alfa').first().waitFor();
+  await dialog.getByRole('button', { name: 'Já copiei' }).click(); await dialog.waitFor({ state: 'detached' });
+  assert.equal(await page.getByText('ABCD-EFGH-JKMN').count(), 0, 'the code does not stay on the page after it is closed');
 
   // companies: own registry (name + responsible), then a shareable link bound to it
   await page.getByRole('tab', { name: 'Empresas' }).click();

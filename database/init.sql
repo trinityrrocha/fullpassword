@@ -804,3 +804,7 @@ ALTER TABLE monitor_agents ADD COLUMN IF NOT EXISTS remote_id VARCHAR(64);
 
 ALTER TABLE monitor_settings ADD COLUMN IF NOT EXISTS remote_url_template VARCHAR(300);
 
+
+-- Migration 55
+-- Monitor Agent (migration 55): código de instalação de uso único com o nome do agente. Idempotente.
+ALTER TABLE monitor_enrollment_invites ADD COLUMN IF NOT EXISTS agent_name VARCHAR(120);

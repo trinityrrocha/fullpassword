@@ -21,6 +21,16 @@ Estados: `pending`, `approved`, `suspended`, `revoked` (final), `rejected`.
 
 **Aviso no sino:** quando uma máquina **nova** se registra e fica aguardando aprovação, o sino de notificações dos Super Admins mostra "Novo equipamento aguardando aprovação" (nome do equipamento e, se o link tinha empresa, a empresa), e o clique abre o Monitoramento. É um evento de auditoria `monitor_agent_pending`, sem token nem chave, com o texto vindo da máquina limitado e sem caracteres de controle. Não toca de novo num reenvio da mesma chave e não toca para equipamentos aprovados automaticamente pelo link. O servidor guarda os dados do aviso só para si: a resposta ao agente continua igual. O aviso por e-mail ainda não existe.
 
+
+### Código de instalação (uso único)
+
+Em *Monitoramento > Agentes > Adicionar agente* o Super Admin escolhe a **empresa**, dá um **nome** ao agente e uma **validade** (1 hora a 30 dias; padrão 7 dias). O servidor gera um código `XXXX-XXXX-XXXX` (12 símbolos do alfabeto de Crockford, sem I, L, O e U, 60 bits), mostrado **uma única vez**. É um convite de **um uso**, ligado àquela empresa: o equipamento que se instalar com ele entra **aprovado**, na empresa, com o nome dado e a unidade informada, porque um administrador pediu exatamente aquele equipamento. Para outro equipamento, gera-se outro código.
+
+- O servidor guarda só o **hash** do código (com um prefixo próprio, diferente do dos links longos `fpmi_…`). A lista de convites nunca o mostra; a auditoria (`monitor_install_code_created`) registra quem criou e para qual empresa, sem o código.
+- A leitura é tolerante: minúsculas, sem hífens, com espaços, `O` por `0` e `I`/`L` por `1` valem o mesmo código; qualquer outra coisa é recusada como um convite inválido, expirado ou usado (mesma resposta, sem dizer qual).
+- O agente atual já o aceita no mesmo parâmetro do convite: `fpagent.exe install -server https://seu-servidor -invite XXXX-XXXX-XXXX`. O painel mostra esse comando com o endereço desta instalação.
+- Código expirado, revogado (em *Inscrição e links*) ou já usado é recusado. A entrada de cadastro continua limitada por taxa.
+
 ## Requisições assinadas do agente
 
 Cabeçalhos: `X-FP-Agent` (UUID), `X-FP-Timestamp` (segundos Unix, tolerância de 120 s), `X-FP-Nonce` (Base64url, 16 a 64 caracteres, único por requisição), `X-FP-Signature` (Base64 da assinatura Ed25519 de 64 bytes).
