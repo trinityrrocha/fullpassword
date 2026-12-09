@@ -281,7 +281,7 @@ func pauseIfDoubleClicked(stdout io.Writer) {
 	if n != 1 {
 		return
 	}
-	fmt.Fprintln(stdout, "\nEste programa não tem janela: ele é instalado por linha de comando. Abra o PowerShell como administrador, entre na pasta deste arquivo e rode o comando de instalação do link que você recebeu.")
+	fmt.Fprintln(stdout, "\nEste arquivo é o programa do agente, não o instalador. Para instalar, use o instalador (MSI): no painel do FullPassword, em Monitoramento > Agentes, clique em Baixar instalador, execute o MSI e informe o código gerado em Adicionar agente.")
 	fmt.Fprint(stdout, "Pressione Enter para fechar…")
 	_, _ = fmt.Fscanln(os.Stdin)
 }
