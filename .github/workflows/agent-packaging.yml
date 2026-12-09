@@ -97,35 +97,36 @@ jobs:
           # licence window and it only shows when no code, server or saved configuration exists.
           $installer = New-Object -ComObject WindowsInstaller.Installer
           $db = $installer.OpenDatabase("$env:WORK\agent-0.0.1.msi", 0)
+          # Each row comes back as one string "col1|col2|..." (a plain list of strings: no nested arrays to unroll by accident).
           function Rows([string]$sql, [int]$cols) {
             $view = $db.OpenView($sql)
             $view.Execute()
-            $list = [System.Collections.Generic.List[object]]::new()
+            $list = New-Object System.Collections.Generic.List[string]
             while ($true) {
               $rec = $view.Fetch()
               if ($null -eq $rec) { break }
-              $row = [string[]]::new($cols)
-              for ($k = 1; $k -le $cols; $k++) { $row[$k - 1] = [string]$rec.StringData($k) }
-              $list.Add($row)
+              $parts = @()
+              for ($k = 1; $k -le $cols; $k++) { $parts += [string]$rec.StringData($k) }
+              $list.Add($parts -join '|')
             }
             $view.Close()
             Write-Host "  [$sql] -> $($list.Count) row(s)"
-            return ,$list.ToArray()
+            foreach ($line in $list) { Write-Host "    $line" }
+            return $list
           }
-          $seq = Rows "SELECT * FROM InstallUISequence" 3
-          $code = $seq | Where-Object { $_[0] -eq 'CodeDlg' } | Select-Object -First 1
-          $eula = $seq | Where-Object { $_[0] -eq 'WelcomeEulaDlg' } | Select-Object -First 1
-          if (-not $code) { throw 'CodeDlg is not in InstallUISequence' }
-          if (-not $eula) { throw 'WelcomeEulaDlg is not in InstallUISequence' }
+          $seq = @(Rows "SELECT * FROM InstallUISequence" 3)
+          $codeRow = @($seq | Where-Object { $_.StartsWith('CodeDlg|') })
+          $eulaRow = @($seq | Where-Object { $_.StartsWith('WelcomeEulaDlg|') })
+          if ($codeRow.Count -ne 1) { throw 'CodeDlg is not (exactly once) in InstallUISequence' }
+          if ($eulaRow.Count -ne 1) { throw 'WelcomeEulaDlg is not in InstallUISequence' }
+          $code = $codeRow[0].Split('|'); $eula = $eulaRow[0].Split('|')
           if ([int]$code[2] -ge [int]$eula[2]) { throw "the code window ($($code[2])) must come before the licence window ($($eula[2]))" }
           foreach ($needle in 'NOT Installed', 'NOT INSTALLCODE', 'NOT SERVER', 'NOT SAVEDCONFIG') { if ($code[1] -notmatch [regex]::Escape($needle)) { throw "CodeDlg condition lacks '$needle': $($code[1])" } }
-          $edit = Rows "SELECT * FROM Control WHERE Dialog_='CodeDlg'" 9
-          $editRow = $edit | Where-Object { $_[1] -eq 'CodeEdit' } | Select-Object -First 1
-          if (-not $editRow -or $editRow[8] -ne 'INSTALLCODE') { throw 'CodeEdit does not edit INSTALLCODE' }
-          $next = Rows "SELECT * FROM ControlEvent WHERE Dialog_='CodeDlg'" 4
-          if (-not ($next | Where-Object { $_[1] -eq 'Next' -and $_[2] -eq 'EndDialog' -and $_[3] -eq 'Return' })) { throw 'the Next button does not end the dialog' }
-          $props = Rows "SELECT * FROM Property WHERE Property='INSTALLCODE'" 2
-          Write-Host "CodeDlg at $($code[2]) before WelcomeEulaDlg at $($eula[2]); INSTALLCODE declared: $($props.Count -gt 0)"
+          $controls = @(Rows "SELECT * FROM Control WHERE Dialog_='CodeDlg'" 9)
+          if (-not ($controls | Where-Object { $_.StartsWith('CodeDlg|CodeEdit|Edit|') -and $_.EndsWith('|INSTALLCODE') })) { throw 'CodeEdit does not edit INSTALLCODE' }
+          $events = @(Rows "SELECT * FROM ControlEvent WHERE Dialog_='CodeDlg'" 4)
+          if (-not ($events | Where-Object { $_.StartsWith('CodeDlg|Next|EndDialog|Return') })) { throw 'the Next button does not end the dialog' }
+          Write-Host "CodeDlg at $($code[2]) before WelcomeEulaDlg at $($eula[2])"
       - name: MSI with an installation code (code reaches the server, refusal changes nothing, no code in the log)
         timeout-minutes: 12
         shell: pwsh
