@@ -65,7 +65,7 @@ async function run() {
 
   // Admin API: authenticated and Super Admin only
   assert.equal((await call('GET', '/api/monitor/agents')).status, 401);
-  for (const [method, url] of [['GET', '/api/monitor/agents'], ['GET', '/api/monitor/overview'], ['POST', '/api/monitor/invites'], ['POST', '/api/monitor/window'], ['GET', '/api/monitor/profiles'], ['GET', '/api/monitor/companies'], ['POST', '/api/monitor/companies'], ['DELETE', `/api/monitor/companies/${id(5)}`], ['POST', `/api/monitor/agents/${id(5)}/approve`]]) {
+  for (const [method, url] of [['GET', '/api/monitor/agents'], ['GET', '/api/monitor/overview'], ['POST', '/api/monitor/invites'], ['POST', '/api/monitor/agent-codes'], ['POST', '/api/monitor/window'], ['GET', '/api/monitor/profiles'], ['GET', '/api/monitor/companies'], ['POST', '/api/monitor/companies'], ['DELETE', `/api/monitor/companies/${id(5)}`], ['POST', `/api/monitor/agents/${id(5)}/approve`]]) {
     const denied = await call(method, url, { user: 'user', body: {} });
     assert.equal(denied.status, 403, `${method} ${url} is Super Admin only`); assert.equal(denied.body.code, 'SUPER_ADMIN_REQUIRED');
   }
@@ -198,6 +198,12 @@ async function run() {
   assert.equal((await call('GET', '/api/monitor/companies/not-a-uuid', { user: 'admin' })).status, 404);
   const shared = await call('POST', '/api/monitor/invites', { user: 'admin', body: { company_id: company.body.id, unit: 'Caixa', max_uses: 3, ttl_minutes: 600 } });
   assert.equal(shared.status, 201);
+  // Installation code over HTTP: Super Admin only, shown once, never listed, never audited with its value.
+  const installCode = await call('POST', '/api/monitor/agent-codes', { user: 'admin', body: { company_id: company.body.id, name: 'Caixa 7', ttl_minutes: 60 } });
+  assert.equal(installCode.status, 201);
+  assert.match(installCode.body.code, /^[0-9A-HJKMNP-TV-Z]{4}(-[0-9A-HJKMNP-TV-Z]{4}){2}$/);
+  assert.equal(installCode.body.agent_name, 'Caixa 7');
+  assert.ok(!(await call('GET', '/api/monitor/invites', { user: 'admin' })).text.includes(installCode.body.code), 'listing never shows an installation code');
   const publicInfo = await call('POST', '/api/monitor/agent/install-info', { body: { token: shared.body.token } });
   assert.equal(publicInfo.status, 200); assert.equal(publicInfo.body.company_name, 'Loja do Zé'); assert.equal(publicInfo.body.uses_left, 3);
   assert.ok(!publicInfo.text.includes('Silva') && !publicInfo.text.includes(company.body.id), 'the public answer carries no responsible and no ids');
@@ -217,6 +223,7 @@ async function run() {
   for (const wanted of ['monitor_invite_created', 'monitor_agent_approved', 'monitor_agent_config_changed', 'monitor_agent_revoked', 'monitor_agent_removed', 'monitor_company_created', 'monitor_company_updated', 'monitor_company_removed', 'monitor_agent_remote_changed', 'monitor_remote_settings_changed']) assert.ok(names.includes(wanted), `audited: ${wanted}`);
   assert.ok(audits.some((a) => a.action === 'monitor_agent_config_changed' && a.status === 'failed'), 'failures are audited too');
   const dump = JSON.stringify(audits);
+  assert.ok(names.includes('monitor_install_code_created') && !dump.includes(installCode.body.code), 'the code creation is audited without the code');
   assert.ok(!dump.includes(invite.body.token) && !dump.includes(agent.publicKey) && !dump.includes('calc.exe') && !dump.includes('987654321'), 'no secrets or payload values in the audit trail');
 
   server.close();

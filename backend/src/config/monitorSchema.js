@@ -11,6 +11,7 @@ const MONITOR_STATEMENTS = [
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
 )`,
   `INSERT INTO monitor_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING`,
+  `ALTER TABLE monitor_enrollment_invites ADD COLUMN IF NOT EXISTS agent_name VARCHAR(120)`,
   `CREATE TABLE IF NOT EXISTS monitor_enrollment_invites (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     token_hash CHAR(64) NOT NULL UNIQUE,

@@ -30,6 +30,10 @@ export const parseSettingsJson = (raw) => {
 };
 export const formatSettingsJson = (settings) => (settings && Object.keys(settings).length ? JSON.stringify(settings, null, 2) : '');
 // The token travels in the URL fragment so it is never sent to the server in a request line or written to access logs.
+// Validity choices of an installation code, in minutes (the server accepts 5 minutes to 30 days).
+export const CODE_VALIDITY = [
+  { minutes: 60, label: '1 hora' }, { minutes: 1440, label: '1 dia' }, { minutes: 10080, label: '7 dias' }, { minutes: 43200, label: '30 dias' }
+];
 export const installLink = (token) => `${window.location.origin}/instalar-agente#${token}`;
 export const installCommand = (token, origin = window.location.origin) => `.\\fpagent.exe install -server ${origin} -invite ${token}`;
 

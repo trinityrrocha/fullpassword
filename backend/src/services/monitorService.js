@@ -180,9 +180,24 @@ const createService = ({ queryable = db, now = () => Date.now() } = {}) => {
       [agentCrypto.hashInviteToken(token), text(label, 120, { label: 'Descrição' }), new Date(now() + minutes * 60000), actorId, companyId, text(input.unit, 120, { label: 'Unidade' }), profileId, maxUses, autoApprove])).rows[0];
     return { id: row.id, token, expires_at: row.expires_at }; // the only time the token exists in clear text
   };
+  // The one-use installation code a technician types: it is an invite for ONE machine, tied to a company, that also names the agent.
+  // The machine arrives approved and already named, because an administrator asked for exactly that machine.
+  const createInstallCode = async (input = {}, actorId = null) => {
+    const name = text(input.name, 120, { required: true, label: 'Nome do agente' });
+    const companyId = await requireCompany(input.company_id);
+    if (!companyId) throw new MonitorError('Escolha a empresa do agente.', 'MONITOR_INVITE_COMPANY');
+    const minutes = input.ttl_minutes === undefined ? 7 * 24 * 60 : input.ttl_minutes;
+    if (!Number.isInteger(minutes) || minutes < 5 || minutes > INVITE_MAX_MINUTES) throw new MonitorError('A validade do código deve ficar entre 5 minutos e 30 dias.', 'MONITOR_INVITE_TTL');
+    const profileId = input.profile_id ? (await requireActiveProfile(input.profile_id)).id : null;
+    const code = agentCrypto.generateInstallCode();
+    const row = (await q(`INSERT INTO monitor_enrollment_invites (token_hash, label, expires_at, created_by, company_id, unit, profile_id, max_uses, auto_approve, agent_name)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, 1, TRUE, $8) RETURNING id, expires_at`,
+    [agentCrypto.hashInstallCode(code), name, new Date(now() + minutes * 60000), actorId, companyId, text(input.unit, 120, { label: 'Unidade' }), profileId, name])).rows[0];
+    return { id: row.id, code: agentCrypto.formatInstallCode(code), expires_at: row.expires_at, agent_name: name }; // the only time the code exists in clear text
+  };
   const inviteStatus = (i) => (i.revoked_at ? 'revoked' : i.used_at ? 'used' : new Date(i.expires_at).getTime() <= now() ? 'expired' : 'active');
   const listInvites = async () => (await q(`SELECT i.id, i.label, i.expires_at, i.used_at, i.revoked_at, i.created_at, i.used_by_agent, i.company_id, i.unit, i.profile_id, i.max_uses, i.uses, i.auto_approve,
-      c.name AS company_name, p.name AS profile_name
+      c.name AS company_name, p.name AS profile_name, i.agent_name
       FROM monitor_enrollment_invites i LEFT JOIN monitor_companies c ON c.id = i.company_id LEFT JOIN monitor_profiles p ON p.id = i.profile_id
       ORDER BY i.created_at DESC LIMIT 100`)).rows.map((i) => ({ ...i, status: inviteStatus(i) }));
   // What the public install page may learn from a link: only what the person installing needs. Never the responsible, the profile or any id.
@@ -234,9 +249,12 @@ const createService = ({ queryable = db, now = () => Date.now() } = {}) => {
     const agentId = crypto.randomUUID();
     let inviteId = null; let viaWindow = false; let bound = null;
     if (input?.invite !== undefined && input?.invite !== null && input?.invite !== '') {
-      if (!agentCrypto.looksLikeInviteToken(input.invite)) throw denyEnrol();
+      // The long link token (fpmi_...) and the short installation code are both accepted; anything else is refused the same way.
+      const code = agentCrypto.looksLikeInviteToken(input.invite) ? null : agentCrypto.normalizeInstallCode(input.invite);
+      if (!code && !agentCrypto.looksLikeInviteToken(input.invite)) throw denyEnrol();
+      const inviteHash = code ? agentCrypto.hashInstallCode(code) : agentCrypto.hashInviteToken(input.invite);
       const claimed = (await q(`UPDATE monitor_enrollment_invites SET uses = uses + 1, used_at = CASE WHEN uses + 1 >= max_uses THEN $2::timestamptz ELSE used_at END, used_by_agent = $3
-        WHERE token_hash = $1 AND used_at IS NULL AND revoked_at IS NULL AND expires_at > $2 RETURNING id, company_id, unit, profile_id, auto_approve`, [agentCrypto.hashInviteToken(input.invite), nowDate(), agentId])).rows[0];
+        WHERE token_hash = $1 AND used_at IS NULL AND revoked_at IS NULL AND expires_at > $2 RETURNING id, company_id, unit, profile_id, auto_approve, agent_name`, [inviteHash, nowDate(), agentId])).rows[0];
       if (!claimed) throw denyEnrol();
       inviteId = claimed.id; bound = claimed;
     } else {
@@ -261,7 +279,7 @@ const createService = ({ queryable = db, now = () => Date.now() } = {}) => {
     }
     await event(agentId, 'enrolled', { companyId: bound?.company_id || null, detail: { via: inviteId ? 'invite' : 'window', hostname: ident.hostname, os: ident.os } });
     if (bound?.auto_approve && bound.company_id) { // the Super Admin chose this when creating the link
-      await approve(agentId, { company_id: bound.company_id, unit: bound.unit, profile_id: bound.profile_id }, null, { auto: true });
+      await approve(agentId, { company_id: bound.company_id, unit: bound.unit, profile_id: bound.profile_id, display_name: bound.agent_name || null }, null, { auto: true });
       return { agent_id: agentId, state: 'approved' };
     }
     // `notify` is for the server only (the route strips it before answering the agent): it feeds the bell of the Super Admins.
@@ -561,7 +579,7 @@ const createService = ({ queryable = db, now = () => Date.now() } = {}) => {
     ingestTelemetry, agentTelemetry, companyOverview, purgeTelemetry, setRemote, getRemoteSettings, setRemoteSettings,
     instance, instanceKey, signConfig, ensureBuiltinProfiles, listProfiles, createProfile, updateProfile, duplicateProfile, setProfileActive, profileAgents,
     listCompanies, createCompany, updateCompany, removeCompany, installInfo,
-    createInvite, listInvites, revokeInvite, windowStatus, openWindow, closeWindow, enroll, authenticate, heartbeat,
+    createInvite, createInstallCode, listInvites, revokeInvite, windowStatus, openWindow, closeWindow, enroll, authenticate, heartbeat,
     listAgents, getAgent, approve, reject, suspend, resume, revoke, rename, link, setProfile, setOverrides, bulkProfile, removeAgent
   };
 };

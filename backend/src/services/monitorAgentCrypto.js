@@ -56,7 +56,25 @@ const generateInviteToken = () => `${INVITE_PREFIX}${crypto.randomBytes(32).toSt
 const hashInviteToken = (token) => sha256Hex(String(token));
 const looksLikeInviteToken = (token) => typeof token === 'string' && /^fpmi_[A-Za-z0-9_-]{43}$/.test(token);
 
+// Installation code: 12 symbols of Crockford base32 (no I, L, O, U) = 60 bits, typed by a person and used by ONE machine.
+// Only its hash is stored; it is shown once. Reading is forgiving (case, dashes, spaces, O for 0, I/L for 1); generation never makes them.
+const CODE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+const generateInstallCode = () => { // 256 is a multiple of 32, so `& 31` has no modulo bias
+  const bytes = crypto.randomBytes(12);
+  let out = '';
+  for (const byte of bytes) out += CODE_ALPHABET[byte & 31];
+  return out;
+};
+const normalizeInstallCode = (value) => {
+  if (typeof value !== 'string' || value.length > 40) return null;
+  const compact = value.toUpperCase().replace(/[\s-]/g, '').replace(/O/g, '0').replace(/[IL]/g, '1');
+  return /^[0-9A-HJKMNP-TV-Z]{12}$/.test(compact) ? compact : null;
+};
+const formatInstallCode = (code) => code.match(/.{4}/g).join('-');
+const hashInstallCode = (code) => sha256Hex(`install-code:${code}`); // a different input space than the long tokens
+
 module.exports = {
+  generateInstallCode, normalizeInstallCode, formatInstallCode, hashInstallCode,
   MAX_SKEW_SECONDS, NONCE_PATTERN, SIGNATURE_VERSION, sha256Hex, parsePublicKey, rawPublicKeyOf, canonicalRequest, verifySignature,
   timestampInWindow, canonicalJson, configMessage, generateSigningKeyPair, signMessage, generateInviteToken, hashInviteToken, looksLikeInviteToken
 };

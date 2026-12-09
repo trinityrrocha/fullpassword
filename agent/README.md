@@ -35,7 +35,7 @@ Instalar como serviço (PowerShell **como administrador**):
 .\fpagent.exe install -server https://monitor.exemplo.com -invite fpmi_...
 ```
 
-`-invite` é opcional quando a janela de inscrição está aberta no painel. O equipamento aparece em *Monitoramento > Agentes > Aguardando aprovação*.
+`-invite` aceita o convite longo (`fpmi_...`) ou o **código de instalação** curto (`XXXX-XXXX-XXXX`, de *Adicionar agente*) e é opcional quando a janela de inscrição está aberta no painel. O equipamento aparece em *Monitoramento > Agentes > Aguardando aprovação*.
 
 ```powershell
 .\fpagent.exe status          # identidade, impressão digital da chave, revisão aplicada, último heartbeat

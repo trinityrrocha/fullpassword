@@ -14,7 +14,7 @@ const verifyRuntimeSchema=async(queryable=db)=>{
   await queryable.query('SELECT user_id,can_view,can_edit,can_add,can_delete FROM client_user_access LIMIT 0');
   await queryable.query('SELECT s.digest_times,s.weekly_day,s.weekly_time,s.last_digest_slot,s.last_weekly_slot,u.mailreport_enabled,u.reputation_enabled,u.last_digest_at FROM mailreport_notification_settings s CROSS JOIN user_mail_notifications u LIMIT 0');
   await queryable.query('SELECT id,name,responsible FROM monitor_companies LIMIT 0');
-  await queryable.query('SELECT company_id,max_uses,uses,auto_approve,unit,profile_id FROM monitor_enrollment_invites LIMIT 0');
+  await queryable.query('SELECT company_id,max_uses,uses,auto_approve,unit,profile_id,agent_name FROM monitor_enrollment_invites LIMIT 0');
   await queryable.query('SELECT company_id FROM monitor_agents LIMIT 0');
   await queryable.query('SELECT agent_id,kind,target,collected_at,company_id,n,loss_pct,latency_ms,jitter_ms,used_pct,max_pct,total_bytes,free_bytes FROM monitor_samples LIMIT 0');
   await queryable.query('SELECT instance_id,signing_public_key,signing_private_key_enc,window_open_until,window_remaining,remote_url_template FROM monitor_settings LIMIT 0');
