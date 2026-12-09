@@ -315,10 +315,11 @@ func cmdUninstall(args []string, stdout io.Writer) error {
 	if err := s.Delete(); err != nil {
 		return fmt.Errorf("removendo o serviço: %w", err)
 	}
-	_ = os.RemoveAll(installDir())
+	removeAllRetry(installDir())
 	if *purge {
-		if err := os.RemoveAll(*dir); err != nil {
-			return err
+		removeAllRetry(*dir)
+		if _, err := os.Stat(*dir); err == nil {
+			return fmt.Errorf("não foi possível apagar %s (arquivo em uso?)", *dir)
 		}
 		fmt.Fprintln(stdout, "Serviço removido; identidade, configuração e logs apagados.")
 	} else {

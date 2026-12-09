@@ -86,6 +86,7 @@ jobs:
           if ($code -ne 0) { throw "purge failed (exit $code)" }
           if (& $svc) { throw 'the service is still registered after PURGE' }
           if (Test-Path $state) { throw 'PURGE=1 left the state folder behind' }
+          if (Test-Path (Join-Path $env:ProgramFiles 'FullPassword\Agent')) { throw 'the uninstall left the program folder behind' }
           if ($leaked) { throw 'the invite leaked into the installer log (see the LEAK lines above)' }
           Write-Host 'MSI lifecycle OK'
       - name: Installer window (static checks of the code dialog)
