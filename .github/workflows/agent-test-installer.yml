@@ -1,0 +1,60 @@
+name: Agent test installer
+# Builds an UNSIGNED MSI of the agent from main, only for testing the installation on a Windows machine. It makes no tag and no release and it
+# can never be published: the release workflow refuses anything that is not signed with the pinned certificate. Windows will warn about an
+# unknown publisher when opening it. Download it from the run page (Artifacts) and, if you want, upload it in the panel
+# (Monitoramento > Agentes > Instalador).
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  msi:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Only code that is on main
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor $env:GITHUB_SHA origin/main
+          if ($LASTEXITCODE -ne 0) { throw 'run this from a commit that is on main' }
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5
+        with:
+          go-version-file: agent/go.mod
+          cache: false
+      - name: Tests, executable and MSI
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Push-Location agent
+          go test -count=1 ./...
+          if ($LASTEXITCODE -ne 0) { throw 'tests failed' }
+          Pop-Location
+          # 0.1.N: always below a real release (0.3.0 and up), so a signed MSI upgrades over a test one and never the other way round.
+          $version = "0.1.$env:GITHUB_RUN_NUMBER"
+          $stamp = "$version+" + $env:GITHUB_SHA.Substring(0, 7)
+          $out = Join-Path $env:RUNNER_TEMP 'out'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          $env:CGO_ENABLED = '0'
+          Push-Location agent
+          go build -trimpath -ldflags "-X main.version=$stamp" -o "$out\fpagent.exe" ./cmd/fpagent
+          Pop-Location
+          if ((& "$out\fpagent.exe" version).Trim() -ne $stamp) { throw 'the build did not stamp the version' }
+          $msi = "$out\FullPassword-Agent-$version-TESTE-SEM-ASSINATURA.msi"
+          ./agent/packaging/windows/Build-AgentMsi.ps1 -AgentExe "$out\fpagent.exe" -Version $version -Output $msi
+          Remove-Item "$out\fpagent.exe"
+          $hash = (Get-FileHash $msi -Algorithm SHA256).Hash.ToLower()
+          "$hash  $(Split-Path $msi -Leaf)" | Set-Content -Encoding ascii "$out\SHA256SUMS.txt"
+          "OUT=$out" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "MSI $version, sha256 $hash"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: FullPassword-Agent-MSI-TESTE-sem-assinatura
+          path: ${{ env.OUT }}
+          retention-days: 14
+          if-no-files-found: error
