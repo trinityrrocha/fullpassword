@@ -1,4 +1,4 @@
-/* global process */
+/* global process, Buffer */
 // "Gestão de Equipe": the Notificações tab inside the user dialog. Visible only for a Super Admin while the module is ON; the
 // access is saved AFTER the user, through the existing per-target endpoint; a failed access save is reported by name.
 import assert from 'node:assert/strict';
@@ -46,12 +46,13 @@ try {
   let remoteTemplate = null;
   let invites = []; let win = { open: false, open_until: null, remaining: 0 };
   const calls = [];
+  let uploads = [];
   const counts = () => ({ all: agents.length, pending: agents.filter((a) => a.state === 'pending').length, unlinked: agents.filter((a) => !a.company_id).length, online: agents.filter((a) => a.online).length, offline: agents.filter((a) => a.state === 'approved' && !a.online).length, suspended: agents.filter((a) => a.state === 'suspended').length, revoked: agents.filter((a) => a.state === 'revoked').length });
   await page.route('**/*', async (route) => {
     const req = route.request(); const url = new URL(req.url());
     assert.equal(url.origin, origin);
     if (!url.pathname.startsWith('/api/')) return route.continue();
-    const body = req.postData() ? req.postDataJSON() : {};
+    const body = req.postData() ? (String(req.headers()['content-type'] || '').startsWith('multipart/') ? { multipart: req.postData() } : req.postDataJSON()) : {};
     calls.push({ method: req.method(), path: url.pathname, search: url.search, body });
     const json = (data, status = 200) => route.fulfill({ status, json: data });
     const m = req.method(); const p = url.pathname.replace('/api/monitor', '');
@@ -96,7 +97,9 @@ try {
     }
     match = p.match(/^\/agents\/([^/]+)$/);
     if (match && m === 'GET') { const a = agents.find((x) => x.id === match[1]); return json({ ...a, overrides: {}, effective_config: a.state === 'approved' ? { ping_interval: 10 } : null, events: [{ id: 1, kind: 'enrolled', created_at: new Date().toISOString() }] }); }
-    if (p === '/installer' && m === 'GET') return json({ state: 'available', checkedAt: new Date().toISOString(), installer: { version: '1.2.3', tag: 'agent-v1.2.3', name: 'FullPassword-Agent-1.2.3.msi', url: 'https://github.com/trinityrrocha/fullpassword/releases/download/agent-v1.2.3/FullPassword-Agent-1.2.3.msi', size: 4194304, sha256: 'a'.repeat(64), published_at: new Date().toISOString(), self_signed: true } });
+    if (p === '/installer' && m === 'POST') { uploads = [{ id: uid(920), version: '0.3.0', name: 'FullPassword-Agent-0.3.0.msi', size: 2048, sha256: 'b'.repeat(64), signature_marker: false, uploaded_at: new Date().toISOString(), uploaded_by: 'Admin fictício' }]; return json({ id: uid(920), version: '0.3.0' }, 201); }
+    if (p.startsWith('/installer/files/') && m === 'DELETE') { uploads = []; return json({ ok: true }); }
+    if (p === '/installer' && m === 'GET') return json({ state: 'available', checkedAt: new Date().toISOString(), uploads, installer: { version: '1.2.3', tag: 'agent-v1.2.3', name: 'FullPassword-Agent-1.2.3.msi', url: 'https://github.com/trinityrrocha/fullpassword/releases/download/agent-v1.2.3/FullPassword-Agent-1.2.3.msi', size: 4194304, sha256: 'a'.repeat(64), published_at: new Date().toISOString(), self_signed: true, source: 'release' } });
     if (p === '/agent-codes' && m === 'POST') return json({ id: uid(710), code: 'ABCD-EFGH-JKMN', agent_name: body.name, expires_at: new Date(Date.now() + body.ttl_minutes * 60000).toISOString(), server: 'https://pw.example.com' }, 201);
     if (p === '/invites' && m === 'GET') return json({ invites });
     if (p === '/invites' && m === 'POST') { invites = [{ id: uid(700), label: null, company_name: companies.find((c) => c.id === body.company_id).name, unit: body.unit, max_uses: body.max_uses, uses: 0, auto_approve: body.auto_approve, expires_at: new Date(Date.now() + 3600e3).toISOString(), status: 'active' }]; return json({ id: uid(700), token: 'fpmi_SYNTHETIC_TOKEN_ONCE', expires_at: invites[0].expires_at }, 201); }
@@ -178,6 +181,34 @@ try {
   // an approved machine that has not sent readings yet says so, it does not show empty charts
   await page.getByRole('button', { name: 'Detalhes de PC-2' }).click();
   await dialog.getByText(/Ainda não há leituras neste período/).waitFor();
+  await dialog.getByRole('button', { name: 'Fechar', exact: true }).click(); await dialog.waitFor({ state: 'detached' });
+
+  // Installer dialog: upload by hand (client-side checks first), list, remove
+  await page.getByRole('button', { name: 'Instalador (enviar)' }).click();
+  await dialog.getByText('Disponível para download').waitFor();
+  await dialog.getByText(/publicado em .* na release do projeto/).waitFor();
+  const fileInput = dialog.locator('input[type=file]');
+  await fileInput.setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('x') });
+  await dialog.getByLabel('Versão').fill('0.3.0');
+  await dialog.getByRole('button', { name: 'Enviar instalador' }).click();
+  await dialog.getByText('O arquivo precisa ser um instalador .msi.').waitFor();
+  await fileInput.setInputFiles({ name: 'FullPassword-Agent-0.3.0.msi', mimeType: 'application/octet-stream', buffer: Buffer.from('MSI-BYTES') });
+  await dialog.getByLabel('Versão').fill('0.3');
+  await dialog.getByRole('button', { name: 'Enviar instalador' }).click();
+  await dialog.getByText('Informe a versão no formato 1.2.3.').waitFor();
+  assert.equal(calls.filter((c) => c.method === 'POST' && c.path === '/api/monitor/installer').length, 0, 'invalid input never reaches the server');
+  await dialog.getByLabel('Versão').fill('0.3.0');
+  await dialog.getByRole('button', { name: 'Enviar instalador' }).click();
+  await dialog.getByText('Instalador 0.3.0 enviado.').waitFor();
+  const sent = calls.find((c) => c.method === 'POST' && c.path === '/api/monitor/installer');
+  assert.match(sent.body.multipart, /name="version"\s+0\.3\.0/);
+  assert.match(sent.body.multipart, /name="file"; filename="FullPassword-Agent-0\.3\.0\.msi"/);
+  const row = dialog.getByTestId('installer-uploads').getByRole('listitem');
+  await row.getByText(/v0\.3\.0/).waitFor();
+  assert.equal(await row.getByRole('link', { name: 'Baixar' }).getAttribute('href'), `/api/monitor/installer/files/${uid(920)}`);
+  await row.getByRole('button', { name: 'Remover versão 0.3.0' }).click();
+  await dialog.getByText('Instalador removido.').waitFor();
+  assert.equal(await dialog.getByTestId('installer-uploads').count(), 0);
   await dialog.getByRole('button', { name: 'Fechar', exact: true }).click(); await dialog.waitFor({ state: 'detached' });
 
   // Add agent: company + name -> a one-use installation code, shown once, with the command for this installation

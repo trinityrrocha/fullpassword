@@ -1,11 +1,13 @@
 const { getService, MonitorError } = require('../services/monitorService');
 const { recordAuditEvent } = require('../services/auditService');
 const { cachedDiscovery } = require('../services/monitorInstallerRelease');
+const { createInstallerStore, chooseInstaller, InstallerError } = require('../services/monitorInstallerStore');
+const db = require('../config/database');
 const { safeLogError } = require('../utils/safeLogger');
 
 // Super Admin only (the router enforces it). Nothing returned here carries a private key, an invite token (except once, at creation) or a signature.
 const fail = (res, error) => {
-  if (error instanceof MonitorError || error?.code === 'MONITOR_CONFIG_INVALID') return res.status(error.statusCode || 400).json({ code: error.code, error: error.message });
+  if (error instanceof MonitorError || error instanceof InstallerError || error?.code === 'MONITOR_CONFIG_INVALID') return res.status(error.statusCode || 400).json({ code: error.code, error: error.message });
   safeLogError('Falha na administração do Monitor Agent.', { name: error?.name, code: error?.code }, { includeStack: false });
   return res.status(500).json({ code: 'MONITOR_INTERNAL', error: 'Não foi possível concluir a operação.' });
 };
@@ -24,6 +26,25 @@ const action = (name, run, { status = 200, meta = () => ({}) } = {}) => async (r
   }
 };
 const installerRelease = cachedDiscovery();
+const installerStore = () => createInstallerStore(db);
+// What the panel offers: the newest of the published release and the files uploaded by hand, plus the uploaded list.
+const installerOverview = async () => {
+  const [release, uploads] = await Promise.all([installerRelease(), installerStore().list()]);
+  const installer = chooseInstaller(release.installer, uploads);
+  return { state: installer ? 'available' : release.state === 'unavailable' ? 'unavailable' : 'none', installer, uploads: uploads.map((u) => ({ id: u.id, version: u.version, name: u.file_name, size: u.size_bytes, sha256: u.sha256, signature_marker: u.signature_marker, uploaded_at: u.uploaded_at, uploaded_by: u.uploaded_by_name || null })), checkedAt: release.checkedAt };
+};
+const downloadInstaller = async (req, res) => {
+  try {
+    const file = await installerStore().get(req.params.id);
+    if (!file) return res.status(404).json({ code: 'INSTALLER_NOT_FOUND', error: 'Instalador não encontrado.' });
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Disposition', `attachment; filename="${file.file_name}"`);
+    res.setHeader('Content-Length', String(file.content.length));
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(200).end(file.content);
+  } catch (error) { return fail(res, error); }
+};
 const target = (req) => ({ agent: req.params.id });
 
 module.exports = {
@@ -54,7 +75,13 @@ module.exports = {
   createInvite: action('monitor_invite_created', (req, s) => s.createInvite(req.body, req.user.id), { status: 201, meta: (req, result) => ({ invite: result?.id || null, company: req.body?.company_id || null, max_uses: req.body?.max_uses ?? 1, auto_approve: req.body?.auto_approve === true }) }),
   // The install string is built from the configured address of this installation, never from the request.
   createInstallCode: action('monitor_install_code_created', async (req, s) => ({ ...(await s.createInstallCode(req.body, req.user.id)), server: process.env.APP_ORIGIN || null }), { status: 201, meta: (req, result) => ({ invite: result?.id || null, company: req.body?.company_id || null }) }),
-  installer: action(null, () => installerRelease()),
+  installer: action(null, () => installerOverview()),
+  uploadInstaller: action('monitor_installer_uploaded', async (req) => {
+    const info = await installerStore().save({ buffer: req.file?.buffer, version: req.body?.version, fileName: req.file?.originalname }, req.user.id);
+    return { id: info.id, version: info.version, size: info.size_bytes, sha256: info.sha256, signature_marker: info.signature_marker };
+  }, { status: 201, meta: (_req, result) => ({ version: result?.version || null, sha256: result?.sha256 || null, size: result?.size || null }) }),
+  removeInstaller: action('monitor_installer_removed', async (req) => { await installerStore().remove(req.params.id); return { ok: true }; }, { meta: (req) => ({ installer: req.params.id }) }),
+  downloadInstaller,
   revokeInvite: action('monitor_invite_revoked', (req, s) => s.revokeInvite(req.params.id), { meta: (req) => ({ invite: req.params.id }) }),
   getWindow: action(null, (_req, s) => s.windowStatus()),
   openWindow: action('monitor_window_opened', (req, s) => s.openWindow(req.body), { meta: (req) => ({ minutes: req.body?.minutes, max: req.body?.max }) }),

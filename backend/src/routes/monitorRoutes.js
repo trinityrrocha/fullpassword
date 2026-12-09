@@ -4,6 +4,17 @@ const requireSuperAdmin = require('../middleware/requireSuperAdmin');
 const { requireModuleEnabled } = require('../services/modulesService');
 const { generalWriteLimiter } = require('../middleware/writeRateLimiters');
 const controller = require('../controllers/monitorController');
+const multer = require('multer');
+const { enforceContentLength } = require('../middleware/requestLimits');
+const { MAX_BYTES } = require('../services/monitorInstallerStore');
+
+// The installer is kept in memory only while it is validated and stored (40 MiB at most, Super Admin only, rate limited).
+const installerUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_BYTES, files: 1, fields: 4, fieldSize: 64 } });
+const receiveInstaller = (req, res, next) => installerUpload.single('file')(req, res, (error) => {
+  if (!error) return next();
+  if (error.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ code: 'INSTALLER_TOO_LARGE', error: 'O instalador excede 40 MB.' });
+  return res.status(400).json({ code: 'INSTALLER_UPLOAD_INVALID', error: 'O envio do instalador é inválido.' });
+});
 
 const uuidParam = (req, res, next) => require('../middleware/uuidParam').requireUuidParam(req, res, next, req.params.id);
 
@@ -43,6 +54,9 @@ const createAdminRouter = ({ guards = [verifyToken, requireModuleEnabled('monito
   router.post('/invites', controller.createInvite);
   router.post('/agent-codes', controller.createInstallCode);
   router.get('/installer', controller.installer);
+  router.get('/installer/files/:id', uuidParam, controller.downloadInstaller);
+  router.post('/installer', require('../services/reauthService').guardFixed('monitor_installer_upload'), enforceContentLength(MAX_BYTES + 1024 * 1024), receiveInstaller, controller.uploadInstaller);
+  router.delete('/installer/files/:id', uuidParam, require('../services/reauthService').guardFixed('monitor_installer_upload'), controller.removeInstaller);
   router.delete('/invites/:id', uuidParam, controller.revokeInvite);
   router.get('/window', controller.getWindow);
   router.post('/window', controller.openWindow);
