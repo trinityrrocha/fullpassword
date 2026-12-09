@@ -12,6 +12,7 @@ Object.assign(process.env, {
 });
 const read = (relativePath) => fs.readFileSync(path.join(__dirname, '../..', relativePath), 'utf8');
 const { createService, MonitorError } = require('../src/services/monitorService');
+const { ensureMonitorSchema } = require('../src/config/monitorSchema');
 const agentCrypto = require('../src/services/monitorAgentCrypto');
 const { validateSettings, effectiveSettings, DEFAULTS } = require('../src/services/monitorProfiles');
 
@@ -36,6 +37,12 @@ const makeAgent = () => {
 async function run() {
   const pg = new PGlite({ extensions: { uuid_ossp } });
   await pg.exec(read('database/init.sql'));
+  // The runtime schema helper on an EMPTY database: every statement in order, twice (a column added before its table exists breaks an upgrade).
+  const fresh = new PGlite({ extensions: { uuid_ossp } });
+  await fresh.exec('CREATE EXTENSION IF NOT EXISTS "uuid-ossp"; CREATE TABLE users (id UUID PRIMARY KEY DEFAULT uuid_generate_v4()); CREATE TABLE clients (id UUID PRIMARY KEY DEFAULT uuid_generate_v4());');
+  await ensureMonitorSchema(fresh); await ensureMonitorSchema(fresh);
+  assert.equal((await fresh.query("SELECT 1 FROM information_schema.columns WHERE table_name = 'monitor_enrollment_invites' AND column_name = 'agent_name'")).rows.length, 1);
+  await fresh.close();
   await pg.exec(read('database/migrations/49_monitor_agents.sql')); // idempotent: init.sql already created everything
   await pg.exec(read('database/migrations/49_monitor_agents.sql'));
   for (const file of ['50_monitor_companies.sql', '52_monitor_remote_access.sql', '55_monitor_install_codes.sql']) { await pg.exec(read(`database/migrations/${file}`)); await pg.exec(read(`database/migrations/${file}`)); } // later migrations also run twice on top of init.sql

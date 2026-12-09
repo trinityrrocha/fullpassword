@@ -11,7 +11,6 @@ const MONITOR_STATEMENTS = [
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
 )`,
   `INSERT INTO monitor_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING`,
-  `ALTER TABLE monitor_enrollment_invites ADD COLUMN IF NOT EXISTS agent_name VARCHAR(120)`,
   `CREATE TABLE IF NOT EXISTS monitor_enrollment_invites (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     token_hash CHAR(64) NOT NULL UNIQUE,
@@ -125,7 +124,9 @@ const MONITOR_STATEMENTS = [
   `CREATE INDEX IF NOT EXISTS idx_monitor_samples_collected ON monitor_samples(collected_at)`,
   // Remote access link (migration 52): only an ID and a URL template; nothing here runs remote control.
   `ALTER TABLE monitor_agents ADD COLUMN IF NOT EXISTS remote_id VARCHAR(64)`,
-  `ALTER TABLE monitor_settings ADD COLUMN IF NOT EXISTS remote_url_template VARCHAR(300)`
+  `ALTER TABLE monitor_settings ADD COLUMN IF NOT EXISTS remote_url_template VARCHAR(300)`,
+  // Migration 55: installation code (one-use invite that also names the agent). After the table it extends.
+  `ALTER TABLE monitor_enrollment_invites ADD COLUMN IF NOT EXISTS agent_name VARCHAR(120)`
 ];
 
 const ensureMonitorSchema = async (queryable) => {
