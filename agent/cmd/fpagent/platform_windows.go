@@ -86,7 +86,7 @@ func hasSavedServer(stateDir string) bool {
 	return err == nil && cfg.ServerURL != ""
 }
 
-func cmdInstall(args []string, stdout io.Writer) error {
+func cmdInstall(args []string, stdout io.Writer) (err error) {
 	fset := flag.NewFlagSet("install", flag.ContinueOnError)
 	var c commonFlags
 	c.register(fset)
@@ -121,6 +121,24 @@ func cmdInstall(args []string, stdout io.Writer) error {
 		return errors.New("o serviço já está instalado; use 'uninstall' antes")
 	}
 	exe := filepath.Join(installDir(), "fpagent.exe")
+	// With -code (the MSI) ANY failure from here on leaves nothing behind: the program folder, a half-created service and a state folder this
+	// run created are all removed, so the person can run the installer again as if nothing had happened.
+	var created *mgr.Service
+	if strict {
+		defer func() {
+			if err == nil {
+				return
+			}
+			if created != nil {
+				rollbackInstall(created, c.stateDir, !hadState)
+				return
+			}
+			_ = os.RemoveAll(installDir())
+			if !hadState {
+				_ = os.RemoveAll(c.stateDir)
+			}
+		}()
+	}
 	if err := copyFile(self, exe); err != nil {
 		return fmt.Errorf("copiando o programa para %s: %w", installDir(), err)
 	}
@@ -142,6 +160,7 @@ func cmdInstall(args []string, stdout io.Writer) error {
 		return fmt.Errorf("criando o serviço: %w", err)
 	}
 	defer s.Close()
+	created = s
 	// If the service dies, Windows brings it back: 10 s, 30 s, then every minute; the failure counter resets after a day.
 	_ = s.SetRecoveryActions([]mgr.RecoveryAction{
 		{Type: mgr.ServiceRestart, Delay: 10 * time.Second}, {Type: mgr.ServiceRestart, Delay: 30 * time.Second}, {Type: mgr.ServiceRestart, Delay: time.Minute},
@@ -151,7 +170,6 @@ func cmdInstall(args []string, stdout io.Writer) error {
 	}
 	fmt.Fprintf(stdout, "Serviço %q instalado e iniciado. Verificando o registro no servidor…\n", serviceName)
 	if reportEnrollment(st, c.stateDir, stdout, 45*time.Second) == enrollRefused && strict {
-		rollbackInstall(s, c.stateDir, !hadState)
 		return errors.New("o servidor recusou o código de instalação (inválido, expirado ou já usado). Gere outro em Monitoramento > Agentes > Adicionar agente. Nada foi instalado")
 	}
 	return nil
@@ -169,9 +187,19 @@ func rollbackInstall(s *mgr.Service, stateDir string, purgeState bool) {
 		}
 	}
 	_ = s.Delete()
-	_ = os.RemoveAll(installDir())
+	removeAllRetry(installDir())
 	if purgeState {
-		_ = os.RemoveAll(stateDir)
+		removeAllRetry(stateDir)
+	}
+}
+
+// removeAllRetry deletes a folder, retrying for a few seconds: a program that has only just stopped can still hold its file for a moment.
+func removeAllRetry(dir string) {
+	for i := 0; i < 20; i++ {
+		if err := os.RemoveAll(dir); err == nil {
+			return
+		}
+		time.Sleep(500 * time.Millisecond)
 	}
 }
 

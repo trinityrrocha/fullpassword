@@ -160,6 +160,14 @@ jobs:
             foreach ($d in $setup, $prog, $state) { if (Test-Path $d) { throw "$why : $d was left behind" } }
           }
           try {
+            # 0. The same refusal straight from the program (what the MSI runs), so its message and its clean-up can be read here.
+            Start-Fake 'refuse'
+            $out = & "$env:WORK\fpagent.exe" install -code '127.0.0.1:8443/abcd-efgh-jkmn' 2>&1 | Out-String
+            Write-Host $out
+            if ($LASTEXITCODE -eq 0) { throw 'fpagent install -code succeeded although the server refused the code' }
+            if ($out -notmatch 'RECUSOU') { throw 'the program did not report the refusal' }
+            Assert-Untouched 'after a refused code (direct run)'
+
             # 1. The server REFUSES the code: the MSI fails and the computer is left exactly as it was. The code is typed in lower case, with spaces.
             Start-Fake 'refuse'
             $code = Run-Msi @('/i', "`"$env:WORK\agent-0.0.1.msi`"", 'INSTALLCODE="127.0.0.1:8443/abcd-efgh-jkmn"') "$env:WORK\refused.log"
