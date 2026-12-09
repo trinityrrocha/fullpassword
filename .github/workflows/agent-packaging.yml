@@ -170,6 +170,7 @@ jobs:
             if ($LASTEXITCODE -eq 0) { throw 'fpagent install -code succeeded although the server refused the code' }
             if ($out -notmatch 'RECUSOU') { throw 'the program did not report the refusal' }
             Assert-Untouched 'after a refused code (direct run)'
+            $global:LASTEXITCODE = 0 # the refusal above was EXPECTED: it must not become the exit code of this step
 
             # 1. The server REFUSES the code: the MSI fails and the computer is left exactly as it was. The code is typed in lower case, with spaces.
             Start-Fake 'refuse'
