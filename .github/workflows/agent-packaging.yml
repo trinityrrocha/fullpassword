@@ -100,7 +100,7 @@ jobs:
           # Each row comes back as one string "col1|col2|..." (a plain list of strings: no nested arrays to unroll by accident).
           function Rows([string]$sql, [int]$cols) {
             $view = $db.OpenView($sql)
-            $view.Execute()
+            [void]$view.Execute()
             $list = New-Object System.Collections.Generic.List[string]
             while ($true) {
               $rec = $view.Fetch()
@@ -109,7 +109,7 @@ jobs:
               for ($k = 1; $k -le $cols; $k++) { $parts += [string]$rec.StringData($k) }
               $list.Add($parts -join '|')
             }
-            $view.Close()
+            [void]$view.Close()
             Write-Host "  [$sql] -> $($list.Count) row(s)"
             foreach ($line in $list) { Write-Host "    $line" }
             return $list
