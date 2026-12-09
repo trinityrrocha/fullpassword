@@ -131,6 +131,7 @@ func cmdInstall(args []string, stdout io.Writer) (err error) {
 			}
 			if created != nil {
 				rollbackInstall(created, c.stateDir, !hadState)
+				created.Close()
 				return
 			}
 			_ = os.RemoveAll(installDir())
@@ -159,8 +160,13 @@ func cmdInstall(args []string, stdout io.Writer) (err error) {
 	if err != nil {
 		return fmt.Errorf("criando o serviço: %w", err)
 	}
-	defer s.Close()
 	created = s
+	// The handle must stay open until the clean-up above has used it (deferred calls run last-in first); on success, or without -code, close it here.
+	defer func() {
+		if !(strict && err != nil) {
+			s.Close()
+		}
+	}()
 	// If the service dies, Windows brings it back: 10 s, 30 s, then every minute; the failure counter resets after a day.
 	_ = s.SetRecoveryActions([]mgr.RecoveryAction{
 		{Type: mgr.ServiceRestart, Delay: 10 * time.Second}, {Type: mgr.ServiceRestart, Delay: 30 * time.Second}, {Type: mgr.ServiceRestart, Delay: time.Minute},
