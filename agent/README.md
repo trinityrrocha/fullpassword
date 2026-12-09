@@ -29,7 +29,9 @@ Limitações conhecidas: o executável é distribuído em um **MSI** assinado co
 
 ## Uso
 
-Instalar como serviço (PowerShell **como administrador**):
+O caminho normal é o **MSI** (duplo clique, ou `msiexec /i FullPassword-Agent-X.Y.Z.msi /qn INSTALLCODE=servidor/XXXX-XXXX-XXXX`): a primeira janela pede o código que o painel mostra em *Adicionar agente*. O código traz o endereço do servidor, então o mesmo MSI assinado serve a qualquer instalação. Se o servidor recusar o código, a instalação falha e nada fica no computador. Pela linha de comando o mesmo vale para `fpagent.exe install -code servidor/XXXX-XXXX-XXXX` (recusa = remove o que instalou e sai com erro).
+
+Instalar como serviço por linha de comando, para suporte e testes (PowerShell **como administrador**):
 
 ```powershell
 .\fpagent.exe install -server https://monitor.exemplo.com -invite fpmi_...

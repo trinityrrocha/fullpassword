@@ -53,6 +53,8 @@ type State struct {
 	ApplyState    string        `json:"apply_state,omitempty"`
 	ApplyError    string        `json:"apply_error,omitempty"`
 	LastHeartbeat string        `json:"last_heartbeat,omitempty"`
+	// EnrollError is the server's definitive refusal of the enrolment (invalid, expired or used invite, or a closed window). Cleared on success.
+	EnrollError string `json:"enroll_error,omitempty"`
 }
 
 type Store struct {

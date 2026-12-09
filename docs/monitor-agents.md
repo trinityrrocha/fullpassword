@@ -28,7 +28,7 @@ Em *Monitoramento > Agentes > Adicionar agente* o Super Admin escolhe a **empres
 
 - O servidor guarda só o **hash** do código (com um prefixo próprio, diferente do dos links longos `fpmi_…`). A lista de convites nunca o mostra; a auditoria (`monitor_install_code_created`) registra quem criou e para qual empresa, sem o código.
 - A leitura é tolerante: minúsculas, sem hífens, com espaços, `O` por `0` e `I`/`L` por `1` valem o mesmo código; qualquer outra coisa é recusada como um convite inválido, expirado ou usado (mesma resposta, sem dizer qual).
-- O agente atual já o aceita no mesmo parâmetro do convite: `fpagent.exe install -server https://seu-servidor -invite XXXX-XXXX-XXXX`. O painel mostra esse comando com o endereço desta instalação.
+- O instalador **MSI** pede o código em uma janela (ou `msiexec /i … /qn INSTALLCODE=servidor/XXXX-XXXX-XXXX`). O código inclui o endereço do servidor (`servidor/XXXX-XXXX-XXXX`), por isso o mesmo MSI assinado serve a qualquer instalação. O agente confere o código no servidor **antes** de deixar algo instalado: se ele for recusado (inválido, expirado ou já usado), a instalação falha e o computador fica como estava. O código nunca aparece no log do instalador. Por linha de comando (suporte): `fpagent.exe install -code servidor/XXXX-XXXX-XXXX`; o parâmetro antigo `-server … -invite XXXX-XXXX-XXXX` continua aceito.
 - Código expirado, revogado (em *Inscrição e links*) ou já usado é recusado. A entrada de cadastro continua limitada por taxa.
 
 ## Requisições assinadas do agente
