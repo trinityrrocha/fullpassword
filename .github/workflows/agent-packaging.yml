@@ -96,15 +96,15 @@ jobs:
           # The dialog cannot be SEEN in CI, but its wiring can be proven from the MSI tables: it exists, it edits INSTALLCODE, it comes before the
           # licence window and it only shows when no code, server or saved configuration exists.
           $installer = New-Object -ComObject WindowsInstaller.Installer
-          $db = $installer.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $installer, @("$env:WORK\agent-0.0.1.msi", 0))
+          $db = $installer.OpenDatabase("$env:WORK\agent-0.0.1.msi", 0)
           function Rows([string]$sql, [int]$cols) {
-            $view = $db.GetType().InvokeMember('OpenView', 'InvokeMethod', $null, $db, @($sql))
-            $view.GetType().InvokeMember('Execute', 'InvokeMethod', $null, $view, $null) | Out-Null
+            $view = $db.OpenView($sql)
+            $view.Execute()
             $out = @()
-            while ($rec = $view.GetType().InvokeMember('Fetch', 'InvokeMethod', $null, $view, $null)) {
-              $out += ,@(1..$cols | ForEach-Object { $rec.GetType().InvokeMember('StringData', 'GetProperty', $null, $rec, @($_)) })
+            while ($rec = $view.Fetch()) {
+              $out += ,@(1..$cols | ForEach-Object { $rec.StringData([int]$_) })
             }
-            $view.GetType().InvokeMember('Close', 'InvokeMethod', $null, $view, $null) | Out-Null
+            $view.Close()
             return $out
           }
           $seq = Rows "SELECT Action, Condition, Sequence FROM InstallUISequence" 3
